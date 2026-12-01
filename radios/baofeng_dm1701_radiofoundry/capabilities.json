@@ -1,0 +1,41 @@
+{
+  "id": "baofeng_dm1701_radiofoundry",
+  "name": "Baofeng DM-1701 (RadioFoundry)",
+  "capabilities_version": "0.2",
+  "limits": {
+    "max_channels": 1024,
+    "max_zones": 68,
+    "max_channels_per_zone": 80,
+    "max_scan_lists": 0,
+    "max_rx_group_lists": 76,
+    "max_talkgroups_per_rx_group_list": 32,
+    "max_contacts": 1024,
+    "max_channel_name_chars": 16,
+    "max_zone_name_chars": 16,
+    "max_contact_name_chars": 16
+  },
+  "bands": [
+    {
+      "name": "VHF",
+      "min_mhz": 136,
+      "max_mhz": 174
+    },
+    {
+      "name": "UHF",
+      "min_mhz": 400,
+      "max_mhz": 470
+    }
+  ],
+  "modes": [
+    "FM",
+    "DMR"
+  ],
+  "bandwidths_khz": [
+    12.5,
+    25
+  ],
+  "dmrconf": {
+    "radio_key": "openuv380"
+  },
+  "notes": "Baofeng DM-1701 (also sold as the Retevis RT84) after installing RadioFoundry, the MIT-licensed multi-mode firmware (radiofoundry.org). To the toolchain it is a third radio beside baofeng_dm1701 (OEM) and baofeng_dm1701_opengd77: RadioFoundry stores the codeplug in the open-firmware layout and speaks qdmr's open-firmware CPS protocol through a compatibility shim (RadioFoundry docs/spec/open-firmware-cps.md and cps-protocol.md), so it is programmed with the dmrconf backend under radio key openuv380 exactly like the OpenGD77 entries. On this STM32 radio the host port is USB CDC-ACM at VID 0x1FC9 PID 0x0094, which is the only identity qdmr auto-detects; the radio reports open-firmware radio type 8 (10 on the other panel variant), which qdmr's driver maps to its OpenUV380 model, so detect prints 'Open MD-UV380' and the backend's RADIO_NAMES gate holds unchanged. The radio must be in USB serial mode, not RadioFoundry's USB network mode (PID 0x0095/0x0096), which qdmr cannot see. Limits are qdmr v0.15.1 OpenGD77Limits, the same singleton the opengd77 entries cite, and they match what RadioFoundry itself reads from the image (RadioFoundry docs/user/04-programming.md): 1024 channels, 68 zones of 80 channels (RadioFoundry always writes the 80-channel zone layout), 1024 contacts, 76 RX group lists of 32, 16-character names. max_scan_lists is 0 on purpose: RadioFoundry's qdmr import drops scanLists (docs/spec/qdmr-yaml.md section 2) and qdmr marks them ignored on this key, so a profile carrying scan lists is refused loudly rather than silently trimmed. The UHF ceiling is 470 MHz because qdmr's OpenGD77Limits rejects anything above it on this key, although the hardware and RadioFoundry both cover 400-480. Modes are FM and DMR only: RadioFoundry's P25, NXDN and Tier III channels live in a radioFoundry block of the YAML that qdmr ignores and this exporter never writes, and the OpenGD77 limits define no AM channel class. The dmrconf verify stand-in (openuv380 -> opengd77) and the never-pass---radio-on-write rule in the backend apply as for OpenGD77. Flashing RadioFoundry over an OEM codeplug is a capacity downgrade (1024 channels and contacts against 3000 and 10000), so a profile built for baofeng_dm1701 has to be rebuilt against this entry, not reused. NOT BENCH-VERIFIED: as of 2026-11-30 no radio here runs RadioFoundry and nothing has been written through this path; the site row carries no hw flag. Sources: RadioFoundry docs at commit 62db1bae (2026-11-30)."
+}

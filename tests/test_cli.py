@@ -76,6 +76,43 @@ def test_a_radio_with_no_backend_still_exports() -> None:
     assert "no programming backend" in str(path.no_backend_reason)
 
 
+@pytest.mark.parametrize(
+    "radio_id", ["baofeng_dm1701_radiofoundry", "retevis_rt3s_radiofoundry"]
+)
+def test_radiofoundry_usb_radios_program_as_openuv380(radio_id: str) -> None:
+    # RadioFoundry answers qdmr's open-firmware CPS protocol, so the STM32
+    # radios take the same dmrconf path as their OpenGD77 siblings.
+    path = programming_path(find_radio(radio_id).capabilities)
+    assert (path.backend, path.radio_key, path.export_format) == (
+        "dmrconf",
+        "openuv380",
+        "qdmr-yaml",
+    )
+
+
+def test_radiofoundry_dm32_is_export_only() -> None:
+    # No USB, and RadioFoundry keeps the image 7 MB into flash where qdmr's
+    # driver cannot reach it; the YAML goes through dm32_migrate.py instead.
+    path = programming_path(find_radio("baofeng_dm32_radiofoundry").capabilities)
+    assert path.export_format == "qdmr-yaml"
+    assert path.can_program is False
+
+
+def test_radiofoundry_entries_share_the_opengd77_limits() -> None:
+    """RadioFoundry stores the OpenGD77 image, so its limits must not drift
+    from the entries that cite qdmr's OpenGD77Limits directly."""
+    reference = find_radio("retevis_rt3s_opengd77").capabilities
+    for radio_id in (
+        "baofeng_dm1701_radiofoundry",
+        "retevis_rt3s_radiofoundry",
+        "baofeng_dm32_radiofoundry",
+    ):
+        capabilities = find_radio(radio_id).capabilities
+        assert capabilities["limits"] == reference["limits"], radio_id
+        assert capabilities["bands"] == reference["bands"], radio_id
+        assert capabilities["modes"] == reference["modes"], radio_id
+
+
 def test_unknown_radio_names_the_alternatives() -> None:
     with pytest.raises(ProfileValidationError, match="supported radios:"):
         find_radio("baofeng_uv5r_maxi")

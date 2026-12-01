@@ -14,6 +14,8 @@ directly.
 | Analog (CHIRP-supported) | CHIRP CSV | `chirp-writer` | FT-2800M, BF-1909 (driver round trip) |
 | Baofeng DM-32 | qdmr YAML | `dmrconf` | yes |
 | DM-1701, OpenGD77 | qdmr YAML | `dmrconf` | DM-1701 OEM, RT3S OpenGD77 |
+| RadioFoundry (DM-1701, RT3S) | qdmr YAML | `dmrconf` | no |
+| RadioFoundry (DM-32UV) | qdmr YAML | none; RadioFoundry's `dm32_migrate.py` | no |
 | Retevis MateTalk P4 | P4 TOML | `p64tool` | yes |
 | Benshi (VR-N76, UV-Pro) | benlink plan | `benlink` | no |
 
@@ -124,6 +126,23 @@ takes YAML in and gives a device image back, so there is nothing to diff it
 against the way the CHIRP backend can. It proves the radio still reads after
 the write and gives a recovery and audit artifact; it does not prove the write
 was correct.
+
+### RadioFoundry firmware
+
+[RadioFoundry](https://radiofoundry.org/) is MIT-licensed multi-mode firmware
+that stores its codeplug in the OpenGD77 image layout and answers qdmr's
+open-firmware CPS protocol, so a RadioFoundry radio is a separate radio id
+(`*_radiofoundry`) with OpenGD77 limits, not a flag on the OEM entry. The STM32
+radios (`baofeng_dm1701_radiofoundry`, `retevis_rt3s_radiofoundry`) enumerate
+as USB `1FC9:0094` and take the ordinary `dmrconf` path under key `openuv380`;
+`detect` reports `Open MD-UV380`, the same name as OpenGD77. The DM-32UV
+(`baofeng_dm32_radiofoundry`) has no USB and keeps the image 7 MB into its data
+flash, where qdmr's driver cannot write, so that entry carries no `dmrconf`
+block: codeplugger exports qdmr YAML and RadioFoundry's own
+`tools/dm32_migrate.py restore --yaml FILE` (or the browser Codeplug Editor)
+writes it over the programming cable. `dmrconf verify --radio=opengd77` still
+checks that YAML offline. P25, NXDN and Tier III channels are not representable
+through this path; RadioFoundry carries them in a YAML block qdmr ignores.
 
 ## P4 TOML and `p64tool`
 
