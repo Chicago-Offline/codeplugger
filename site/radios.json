@@ -170,6 +170,43 @@
       }
     },
     {
+      "id": "retevis_rt3s_radiofoundry",
+      "vendor": "MD-UV380 family, RadioFoundry",
+      "chirp_csv": false,
+      "qdmr_yaml": true,
+      "p64_toml": false,
+      "oem_cps": false,
+      "headless": {
+        "supported": true,
+        "backend": "dmrconf"
+      }
+    },
+    {
+      "id": "baofeng_dm1701_radiofoundry",
+      "vendor": "MD-UV380 family, RadioFoundry",
+      "chirp_csv": false,
+      "qdmr_yaml": true,
+      "p64_toml": false,
+      "oem_cps": false,
+      "headless": {
+        "supported": true,
+        "backend": "dmrconf",
+        "hw": true
+      }
+    },
+    {
+      "id": "baofeng_dm32_radiofoundry",
+      "vendor": "DM-32UV, RadioFoundry",
+      "chirp_csv": false,
+      "qdmr_yaml": true,
+      "p64_toml": false,
+      "oem_cps": false,
+      "headless": {
+        "supported": false,
+        "note": "no USB; write the YAML with RadioFoundry's dm32_migrate.py"
+      }
+    },
+    {
       "id": "vero_vrn76",
       "vendor": "Dual-band, Bluetooth",
       "chirp_csv": false,

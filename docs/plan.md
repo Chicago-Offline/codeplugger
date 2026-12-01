@@ -165,6 +165,20 @@ Working today:
   fresh flash has an undecodable empty zone table, and read back with
   names, zones and DCS tones intact). The DM-1701 OpenGD77 entry is not
   badged: that firmware has never been flashed on the radio here.
+- RadioFoundry (MIT multi-mode firmware, radiofoundry.org) on the same
+  hardware: `baofeng_dm1701_radiofoundry` and `retevis_rt3s_radiofoundry`
+  are capabilities-only entries on the `openuv380` dmrconf path, because the
+  firmware stores the OpenGD77 image and speaks qdmr's open-firmware protocol
+  over USB `1FC9:0094`. `baofeng_dm32_radiofoundry` is export-only: no USB,
+  and the image sits 7 MB into flash where qdmr's driver cannot write, so
+  the YAML goes through RadioFoundry's `dm32_migrate.py restore --yaml`.
+  A test pins all three to the OpenGD77 limits. **DM-1701 hardware-verified
+  2026-11-30** (`eam_dm1701_01`, 278 channels / 30 zones, read-back decoded
+  equal to the intended image); that run added `--port` -> `--device`
+  plumbing to the dmrconf backend (macOS lists `cu.*` and `tty.*` as two
+  devices and qdmr refuses to choose), a CLI `--init-codeplug` flag, and a
+  read-back retry because the radio reboots off USB on dmrconf's closing
+  command. RT3S and DM-32UV entries remain unbadged.
 - Analog radios (UV-5R Mini, Ailunce HA2, Retevis C64, Baofeng BF-888S, Baofeng
   W31E, Yaesu FT-270R / FT-277R / FT-2800M): CHIRP CSV export (FM only), either imported in
   the CHIRP GUI or written headlessly by the `chirp-writer` backend described

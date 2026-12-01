@@ -480,14 +480,19 @@ def _program(build: Build, args: argparse.Namespace) -> None:
         return
 
     if backend == "dmrconf":
-        from .backends.dmrconf import Dmrconf
+        from .backends.dmrconf import Dmrconf, device_name
 
-        Dmrconf(executable=args.dmrconf, artifact_store=build.store).write(
+        Dmrconf(
+            executable=args.dmrconf,
+            artifact_store=build.store,
+            device=device_name(str(args.port)) if args.port else None,
+        ).write(
             build.export_path,
             radio_key=str(build.path.radio_key),
             backup=directory / f"backup-{stamp}.bin",
             read_back=directory / f"read-back-{stamp}.bin",
             confirm=True,
+            init_codeplug=bool(args.init_codeplug),
         )
         return
 
@@ -712,6 +717,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--allow-unverified",
         action="store_true",
         help="program a Bluetooth radio model nobody has verified a write on",
+    )
+    device.add_argument(
+        "--init-codeplug",
+        action="store_true",
+        help=(
+            "dmrconf only: write a fresh codeplug instead of updating the one "
+            "on the radio; needed once after flashing open firmware, whose "
+            "empty image dmrconf cannot decode"
+        ),
     )
     tools = program.add_argument_group("external tools")
     tools.add_argument("--chirp-writer", default="chirp-writer")

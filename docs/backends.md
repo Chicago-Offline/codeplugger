@@ -14,6 +14,8 @@ directly.
 | Analog (CHIRP-supported) | CHIRP CSV | `chirp-writer` | FT-2800M, BF-1909 (driver round trip) |
 | Baofeng DM-32 | qdmr YAML | `dmrconf` | yes |
 | DM-1701, OpenGD77 | qdmr YAML | `dmrconf` | DM-1701 OEM, RT3S OpenGD77 |
+| RadioFoundry (DM-1701, RT3S) | qdmr YAML | `dmrconf` | DM-1701 |
+| RadioFoundry (DM-32UV) | qdmr YAML | none; RadioFoundry's `dm32_migrate.py` | no |
 | Retevis MateTalk P4 | P4 TOML | `p64tool` | yes |
 | Benshi (VR-N76, UV-Pro) | benlink plan | `benlink` | no |
 
@@ -119,11 +121,44 @@ expected device name; and a full `read` into the backup path before anything
 is overwritten. Neither the backup nor the read-back path may already exist,
 so one session cannot destroy the record of an earlier one.
 
+`--port` is passed to dmrconf as `--device`, stripped of `/dev/` because qdmr
+matches on the bare port name. It is required on macOS for open-firmware
+radios: the one USB CDC port shows up as both `cu.*` and `tty.*`, and dmrconf
+refuses to pick between them. `verify` never takes the device; it is offline.
+`--init-codeplug` is forwarded for the first write after flashing open
+firmware, whose empty image dmrconf cannot decode.
+
 The read-back is an archived post-write image, not a verification: dmrconf
 takes YAML in and gives a device image back, so there is nothing to diff it
 against the way the CHIRP backend can. It proves the radio still reads after
 the write and gives a recovery and audit artifact; it does not prove the write
-was correct.
+was correct. Open-firmware radios reboot on dmrconf's closing control command
+and vanish from USB for a few seconds, so the read-back is retried before it
+is reported as a failure.
+
+### RadioFoundry firmware
+
+[RadioFoundry](https://radiofoundry.org/) is MIT-licensed multi-mode firmware
+that stores its codeplug in the OpenGD77 image layout and answers qdmr's
+open-firmware CPS protocol, so a RadioFoundry radio is a separate radio id
+(`*_radiofoundry`) with OpenGD77 limits, not a flag on the OEM entry. The STM32
+radios (`baofeng_dm1701_radiofoundry`, `retevis_rt3s_radiofoundry`) enumerate
+as USB `1FC9:0094` and take the ordinary `dmrconf` path under key `openuv380`;
+`detect` reports `Open MD-UV380`, the same name as OpenGD77. The DM-32UV
+(`baofeng_dm32_radiofoundry`) has no USB and keeps the image 7 MB into its data
+flash, where qdmr's driver cannot write, so that entry carries no `dmrconf`
+block: codeplugger exports qdmr YAML and RadioFoundry's own
+`tools/dm32_migrate.py restore --yaml FILE` (or the browser Codeplug Editor)
+writes it over the programming cable. `dmrconf verify --radio=opengd77` still
+checks that YAML offline. P25, NXDN and Tier III channels are not representable
+through this path; RadioFoundry carries them in a YAML block qdmr ignores.
+
+**Hardware-verified 2026-11-30** on a DM-1701: a 278-channel, 30-zone write
+through `codeplugger program --port /dev/cu.usbmodem21101 --confirm`, read
+back and decoded to the same channels, zones and TG lists as an offline encode
+of the sent YAML. The one decoded difference was contact `timeSlotOverride`
+reading `None` where qdmr encodes `TS1`; RadioFoundry's qdmr-yaml spec says
+that is how it reads a contact without an `openGD77` block.
 
 ## P4 TOML and `p64tool`
 
