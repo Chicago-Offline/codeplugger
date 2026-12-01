@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
+import time
 from typing import Sequence
 
 from ..artifacts import ArtifactStore
@@ -61,6 +62,12 @@ VERIFY_RADIO_KEYS = {
     "openuv380": "opengd77",
 }
 
+# Open-firmware radios reboot on dmrconf's closing `C 6 0` and drop off USB for
+# a few seconds (RadioFoundry DM-1701, bench 2026-11-30: the read-back failed
+# with "Device not configured" and succeeded by hand moments later).
+READ_BACK_ATTEMPTS = 6
+READ_BACK_DELAY_S = 3.0
+
 
 class DmrconfError(RuntimeError):
     """Raised when dmrconf cannot complete an operation."""
@@ -76,12 +83,29 @@ def _format_args(path: Path) -> list[str]:
     return ["--bin"]
 
 
+def device_name(port: str) -> str:
+    """Turn an operator-facing port into the handle dmrconf matches on.
+
+    qdmr compares ``--device`` against ``QSerialPortInfo::portName()``, which
+    is the node name without ``/dev/`` (``cu.usbmodem21101``, ``ttyACM0``);
+    the full path never matches. On macOS the same radio enumerates as both
+    ``cu.`` and ``tty.`` nodes and auto-detection refuses to pick, so the
+    device has to be named for every open-firmware radio there.
+    """
+
+    return port.removeprefix("/dev/")
+
+
 @dataclass(frozen=True)
 class Dmrconf:
     """Safe command wrapper for a dmrconf executable."""
 
     executable: Path | str = "dmrconf"
     artifact_store: ArtifactStore | None = None
+    device: str | None = None
+
+    def _device_args(self) -> list[str]:
+        return [f"--device={self.device}"] if self.device else []
 
     def _run(self, args: Sequence[str], *, artifacts: Sequence[Path] = ()) -> str:
         command = [str(self.executable), *args]
@@ -117,7 +141,7 @@ class Dmrconf:
     def detect(self) -> str:
         """Return the detected radio name from a read-only liveness check."""
 
-        output = self._run(["detect"])
+        output = self._run(["detect", *self._device_args()])
         for line in output.splitlines():
             if line.startswith("Found: "):
                 return line.removeprefix("Found: ").strip()
@@ -141,7 +165,7 @@ class Dmrconf:
     def read(self, output: Path) -> str:
         """Read the connected radio's codeplug into ``output``."""
 
-        args = ["read", *_format_args(output), str(output)]
+        args = ["read", *_format_args(output), *self._device_args(), str(output)]
         return self._run(args, artifacts=(output,))
 
     def write(
@@ -194,10 +218,17 @@ class Dmrconf:
             )
         # After the identity gate, so a long read is never spent on the wrong radio.
         self.read(backup)
-        args = ["write", *_format_args(codeplug)]
+        args = ["write", *_format_args(codeplug), *self._device_args()]
         if init_codeplug:
             args.append("--init-codeplug")
         args.append(str(codeplug))
         output = self._run(args, artifacts=(codeplug,))
-        self.read(read_back)
+        for attempt in range(1, READ_BACK_ATTEMPTS + 1):
+            try:
+                self.read(read_back)
+                break
+            except DmrconfError:
+                if attempt == READ_BACK_ATTEMPTS:
+                    raise
+                time.sleep(READ_BACK_DELAY_S)
         return output
