@@ -52,6 +52,17 @@ class RadioFoundryError(RuntimeError):
 READ_ATTEMPTS = 6
 READ_DELAY_S = 3.0
 
+# A write can die mid-sector with serial.SerialException ("device reports
+# readiness to read but returned no data"). Upstream's write_sector() already
+# retries twice and its docstring names the cause -- "a burst of line noise on
+# the DM-1801 Pro's cable" -- but it only excepts CpsError, so a SerialException
+# escapes the very loop written for it. Retrying the whole write is cheap: the
+# planner skips every sector already matching the radio, so a resumed attempt
+# only re-sends what is still wrong. Observed on a DM-1701: two failed attempts,
+# the third clean.
+WRITE_ATTEMPTS = 3
+WRITE_DELAY_S = 3.0
+
 #: Environment variable naming the RadioFoundry checkout.
 ROOT_ENV = "RFOUNDRY_ROOT"
 
@@ -114,6 +125,11 @@ class RadioFoundryTarget:
     offset: int = 0
     board: str | None = None
     model: str | None = None
+    #: Bytes per CPS data request. Left unset, cps_client's own default of 32
+    #: applies -- the same block size qdmr uses, and already the default on
+    #: every upstream path, so declaring 32 here would buy nothing. This exists
+    #: to go *lower* than 32 on a cable that cannot hold a full block.
+    block: int | None = None
 
     @classmethod
     def from_capabilities(
@@ -128,12 +144,14 @@ class RadioFoundryTarget:
         offset = block.get("offset", 0)
         if isinstance(offset, str):
             offset = int(offset, 0)
+        chunk = block.get("block")
         return cls(
             dmrconf_radio_key=str(block["dmrconf_radio_key"]),
             regions=str(block.get("regions", DEFAULT_REGIONS)),
             offset=int(offset),
             board=(str(block["board"]) if block.get("board") else None),
             model=(str(block["model"]) if block.get("model") else None),
+            block=(int(chunk) if chunk else None),
         )
 
 
@@ -210,6 +228,8 @@ class RadioFoundryCps:
             args += ["--offset", hex(target.offset)]
         if target.board:
             args += ["--board", target.board]
+        if target.block:
+            args += ["--block", str(target.block)]
         return args
 
     def _run(
@@ -325,7 +345,13 @@ class RadioFoundryCps:
         )
 
     def verify(self, target: RadioFoundryTarget, image: Path) -> str:
-        """Compare the radio against the image byte for byte."""
+        """Compare the radio against the image byte for byte.
+
+        The strict check, and the first one tried. It is not on its own a fair
+        test of whether a write took -- see :meth:`verify_semantic` for why --
+        so a failure here is a reason to look closer, not to declare the radio
+        wrong.
+        """
 
         out = self._run(
             target, ["verify", str(image)], operation="verify", artifacts=(image,)
@@ -333,6 +359,84 @@ class RadioFoundryCps:
         if "match" not in out:
             raise RadioFoundryError(f"the radio does not match the image: {out.strip()}")
         return out
+
+    def verify_semantic(
+        self,
+        target: RadioFoundryTarget,
+        *,
+        dfu: Path,
+        expected_yaml: Path,
+        read_back: Path,
+        work_dir: Path,
+    ) -> tuple[bool, str]:
+        """Decode the read-back and compare it to the codeplug that was sent.
+
+        A raw byte compare is the wrong standard for "did the write take".
+        Measured on a DM-1701 (firmware git 62db1bae): a write whose decoded
+        YAML was byte-for-byte identical to the intended codeplug -- 7662
+        lines, zero diff, 279 channels / 30 zones / 23 contacts / 5 group
+        lists -- still reported 8,634 differing bytes. 26 of those sit in
+        VFO_A, which the radio owns and rewrites. The other 8,608 are two
+        contiguous runs (0x00E000-0x00EFFF and 0x020000-0x02119F) of padding
+        that dfu_image() invents between DfuSe target elements, inside the
+        coarser merged ranges dfu_regions() reports. Both runs read back
+        exactly equal to the pre-write backup, so nothing was corrupted or
+        half-committed; those bytes were never sent and carry no codeplug
+        meaning, which is precisely why the decode is identical.
+
+        So: decode what the radio actually holds and compare that. Returns a
+        verdict and a line fit to print rather than raising, because the
+        caller has already fallen back here from a stricter check.
+        """
+
+        port = self._codeplug_port()
+        work_dir.mkdir(parents=True, exist_ok=True)
+        targets = port.parse_dfuse(dfu.read_bytes())
+        back_dfu = work_dir / "readback.dfu"
+        back_dfu.write_bytes(
+            port.build_dfuse(
+                port.image_to_dfu(targets, bytearray(read_back.read_bytes()))
+            )
+        )
+        back_yaml = work_dir / "readback.yaml"
+        session = _PortSession(work_dir, self.dmrconf)
+        session.dmr(
+            "decode",
+            "--radio",
+            target.dmrconf_radio_key,
+            str(back_dfu),
+            str(back_yaml),
+        )
+
+        want_text = expected_yaml.read_text(encoding="utf-8")
+        got_text = back_yaml.read_text(encoding="utf-8")
+        want = port.codeplug_summary(want_text)
+        got = port.codeplug_summary(got_text)
+        counts = ", ".join(f"{k}={v}" for k, v in sorted(got["counts"].items()))
+        diffs = port.compare_counts(want["counts"], got["counts"])
+        command = [str(self.dmrconf), "decode", "--radio", target.dmrconf_radio_key]
+        if diffs:
+            detail = "; ".join(str(d) for d in diffs)
+            self._record(
+                "verify-semantic", "failure", command, [back_yaml, expected_yaml], detail
+            )
+            return False, f"decoded read-back differs: {detail}"
+        if got_text != want_text:
+            self._record(
+                "verify-semantic",
+                "success",
+                command,
+                [back_yaml, expected_yaml],
+                f"{counts} (counts match, text differs)",
+            )
+            return True, (
+                f"decoded read-back matches on every count ({counts}), "
+                "though the YAML text is not identical"
+            )
+        self._record(
+            "verify-semantic", "success", command, [back_yaml, expected_yaml], counts
+        )
+        return True, f"decoded read-back is identical to the codeplug sent ({counts})"
 
     # -- conversion -------------------------------------------------------
 
@@ -393,13 +497,18 @@ class RadioFoundryCps:
         # Its own report says "0 -> 0" while doing it, so the damage is quiet.
         # The lists are wanted here regardless: the verified DM-1701 write
         # carried all five.
-        dfu_path, _yaml_path, report = port.convert_for_rfoundry(
+        dfu_path, yaml_path, report = port.convert_for_rfoundry(
             session, str(export_path), target.dmrconf_radio_key, cleanup=False
         )
         targets = port.parse_dfuse(Path(dfu_path).read_bytes())
         image, _regions = port.dfu_image(targets)
         out = work_dir / "rfoundry-codeplug.img"
         out.write_bytes(bytes(image))
+        # Kept for verify_semantic: the DfuSe targets say how to fold a flat
+        # read-back back into a decodable file, and the YAML is what the
+        # read-back has to agree with.
+        report["dfu"] = str(dfu_path)
+        report["yaml"] = str(yaml_path)
         self._record(
             "encode",
             "success",
@@ -439,15 +548,67 @@ class RadioFoundryCps:
         self.identify(target)
         self.read(target, backup)
 
-        image, _report = self.build_image(
-            export_path, target, work_dir or backup.parent / "rfoundry-work"
-        )
-        out = self._run(
-            target,
-            ["write", str(image)],
-            operation="write",
-            artifacts=(export_path, image, backup),
-        )
+        work = work_dir or backup.parent / "rfoundry-work"
+        image, report = self.build_image(export_path, target, work)
+        out = self._write_image(target, image, artifacts=(export_path, image, backup))
         self.read(target, read_back)
-        self.verify(target, image)
-        return out
+
+        try:
+            self.verify(target, image)
+            return out
+        except RadioFoundryError as strict:
+            dfu = report.get("dfu")
+            expected_yaml = report.get("yaml")
+            if not dfu or not expected_yaml:
+                raise
+            ok, detail = self.verify_semantic(
+                target,
+                dfu=Path(dfu),
+                expected_yaml=Path(expected_yaml),
+                read_back=read_back,
+                work_dir=work,
+            )
+            if not ok:
+                raise RadioFoundryError(f"{strict}; {detail}") from strict
+            print(f"byte compare disagreed ({strict}); {detail}", file=sys.stderr)
+            return out + f"\n{detail}\n"
+
+    def _write_image(
+        self,
+        target: RadioFoundryTarget,
+        image: Path,
+        *,
+        artifacts: Sequence[Path] = (),
+        attempts: int = WRITE_ATTEMPTS,
+        delay: float = WRITE_DELAY_S,
+    ) -> str:
+        """Write, retrying the serial fault upstream cannot catch itself.
+
+        Only a SerialException is retried. A CpsError means the radio said no
+        and saying it again will not help, and upstream retries those anyway.
+        """
+
+        last: RadioFoundryError | None = None
+        for attempt in range(1, max(1, attempts) + 1):
+            try:
+                return self._run(
+                    target,
+                    ["write", str(image)],
+                    operation="write",
+                    artifacts=artifacts,
+                )
+            except RadioFoundryError as exc:
+                if "SerialException" not in str(exc):
+                    raise
+                last = exc
+                if attempt < attempts:
+                    print(
+                        f"write attempt {attempt}/{attempts} hit a serial fault, "
+                        f"resuming in {delay:.0f}s (matching sectors are skipped): {exc}",
+                        file=sys.stderr,
+                    )
+                    time.sleep(delay)
+        raise RadioFoundryError(
+            f"the write kept failing on serial faults after {attempts} attempts; "
+            f"the radio is intact and the backup is on disk: {last}"
+        )

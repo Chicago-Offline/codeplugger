@@ -314,3 +314,246 @@ def test_tool_modules_register_under_their_import_name(tmp_path: Path) -> None:
         assert sys.modules["cps_client"] is module
     finally:
         sys.modules.pop("cps_client", None)
+
+
+# -- block size ----------------------------------------------------------
+
+
+def test_block_is_absent_unless_the_capabilities_ask_for_it() -> None:
+    """cps_client already defaults to 32 everywhere, so declaring 32 is noise."""
+
+    assert _target().block is None
+
+
+def test_a_declared_block_reaches_the_command_line(tmp_path: Path) -> None:
+    caps = {
+        "id": "slow_cable_radio",
+        "radiofoundry_cps": {"dmrconf_radio_key": "openuv380", "block": 16},
+    }
+    target = RadioFoundryTarget.from_capabilities(caps)
+    assert target.block == 16
+
+    calls: list[list[str]] = []
+    root = _checkout(tmp_path)
+    cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
+    import codeplugger.backends.radiofoundry as module
+
+    module.subprocess.run = _fake_run(calls, {"info": INFO})  # type: ignore[assignment]
+    cps.info(target)
+
+    command = calls[0]
+    assert command[command.index("--block") + 1] == "16"
+    assert command.index("--block") < command.index("info")
+
+
+# -- write retry ---------------------------------------------------------
+
+
+SERIAL_FAULT = (
+    "serial.serialutil.SerialException: device reports readiness to read "
+    "but returned no data"
+)
+
+
+def test_write_retries_a_serial_fault_upstream_cannot_catch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """write_sector(retries=2) excepts only CpsError, so this one escapes it."""
+
+    root = _checkout(tmp_path)
+    image = tmp_path / "codeplug.img"
+    image.write_bytes(b"\x00" * 16)
+    cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
+
+    attempts = {"n": 0}
+
+    def flaky(command: list[str], **_: object) -> object:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            return type(
+                "Result", (), {"returncode": 1, "stdout": "", "stderr": SERIAL_FAULT}
+            )()
+        return type(
+            "Result", (), {"returncode": 0, "stdout": "wrote 9 sectors\n", "stderr": ""}
+        )()
+
+    monkeypatch.setattr("codeplugger.backends.radiofoundry.subprocess.run", flaky)
+    monkeypatch.setattr("codeplugger.backends.radiofoundry.time.sleep", lambda _: None)
+
+    out = cps._write_image(_target(), image)
+    assert "wrote 9 sectors" in out
+    assert attempts["n"] == 3
+
+
+def test_write_does_not_retry_a_refusal_from_the_radio(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A CpsError means the radio said no; upstream already retried it."""
+
+    root = _checkout(tmp_path)
+    image = tmp_path / "codeplug.img"
+    image.write_bytes(b"\x00" * 16)
+    cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
+
+    attempts = {"n": 0}
+
+    def refused(command: list[str], **_: object) -> object:
+        attempts["n"] += 1
+        return type(
+            "Result",
+            (),
+            {"returncode": 1, "stdout": "", "stderr": "CpsError: radio refused"},
+        )()
+
+    monkeypatch.setattr("codeplugger.backends.radiofoundry.subprocess.run", refused)
+    monkeypatch.setattr("codeplugger.backends.radiofoundry.time.sleep", lambda _: None)
+
+    with pytest.raises(RadioFoundryError, match="refused"):
+        cps._write_image(_target(), image)
+    assert attempts["n"] == 1
+
+
+def test_write_gives_up_and_says_the_radio_is_intact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = _checkout(tmp_path)
+    image = tmp_path / "codeplug.img"
+    image.write_bytes(b"\x00" * 16)
+    cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
+
+    def always_faults(command: list[str], **_: object) -> object:
+        return type(
+            "Result", (), {"returncode": 1, "stdout": "", "stderr": SERIAL_FAULT}
+        )()
+
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run", always_faults
+    )
+    monkeypatch.setattr("codeplugger.backends.radiofoundry.time.sleep", lambda _: None)
+
+    with pytest.raises(RadioFoundryError, match="backup is on disk"):
+        cps._write_image(_target(), image)
+
+
+
+# -- semantic verify -----------------------------------------------------
+
+
+class _FakePort:
+    """Just enough of codeplug_port for verify_semantic."""
+
+    @staticmethod
+    def parse_dfuse(data: bytes) -> list[str]:
+        return ["target"]
+
+    @staticmethod
+    def image_to_dfu(targets: list[str], image: bytearray) -> list[str]:
+        return targets
+
+    @staticmethod
+    def build_dfuse(targets: list[str]) -> bytes:
+        return b"DfuSe"
+
+    @staticmethod
+    def codeplug_summary(text: str) -> dict:
+        counts = {}
+        for line in text.splitlines():
+            key, _, value = line.partition("=")
+            if value:
+                counts[key.strip()] = int(value)
+        return {"counts": counts}
+
+    @staticmethod
+    def compare_counts(want: dict, got: dict) -> list[str]:
+        return [
+            f"{key}: want {want[key]}, got {got.get(key)}"
+            for key in want
+            if want[key] != got.get(key)
+        ]
+
+
+def _semantic_fixture(tmp_path: Path, monkeypatch, decoded: str):
+    root = _checkout(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    dfu = work / "codeplug.dfu"
+    dfu.write_bytes(b"DfuSe")
+    expected = work / "codeplug.yaml"
+    expected.write_text("channels=279\nzones=30\ncontacts=23\ngroupLists=5\n")
+    read_back = tmp_path / "readback.bin"
+    read_back.write_bytes(b"\xff" * 32)
+
+    monkeypatch.setattr(
+        RadioFoundryCps, "_codeplug_port", lambda self: _FakePort()
+    )
+
+    def fake_decode(command: list[str], **_: object) -> object:
+        Path(command[-1]).write_text(decoded)
+        return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run", fake_decode
+    )
+    cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
+    return cps, dfu, expected, read_back, work
+
+
+def test_semantic_verify_passes_when_the_decode_is_identical(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The DM-1701 write that byte-compare called wrong, and was not."""
+
+    cps, dfu, expected, read_back, work = _semantic_fixture(
+        tmp_path,
+        monkeypatch,
+        "channels=279\nzones=30\ncontacts=23\ngroupLists=5\n",
+    )
+    ok, detail = cps.verify_semantic(
+        _target(),
+        dfu=dfu,
+        expected_yaml=expected,
+        read_back=read_back,
+        work_dir=work,
+    )
+    assert ok
+    assert "identical" in detail
+    assert "channels=279" in detail
+
+
+def test_semantic_verify_fails_on_a_missing_zone(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cps, dfu, expected, read_back, work = _semantic_fixture(
+        tmp_path,
+        monkeypatch,
+        "channels=279\nzones=29\ncontacts=23\ngroupLists=5\n",
+    )
+    ok, detail = cps.verify_semantic(
+        _target(),
+        dfu=dfu,
+        expected_yaml=expected,
+        read_back=read_back,
+        work_dir=work,
+    )
+    assert not ok
+    assert "zones: want 30, got 29" in detail
+
+
+def test_semantic_verify_accepts_matching_counts_with_different_text(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cps, dfu, expected, read_back, work = _semantic_fixture(
+        tmp_path,
+        monkeypatch,
+        "channels=279\nzones=30\ncontacts=23\ngroupLists=5\n# trailing\n",
+    )
+    ok, detail = cps.verify_semantic(
+        _target(),
+        dfu=dfu,
+        expected_yaml=expected,
+        read_back=read_back,
+        work_dir=work,
+    )
+    assert ok
+    assert "not identical" in detail
+

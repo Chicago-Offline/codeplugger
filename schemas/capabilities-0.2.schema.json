@@ -325,6 +325,12 @@
         "model": {
           "type": "string",
           "description": "Substring the radio must report in `cps_client info` before a write proceeds. Set only from a model string seen on real hardware: an unverified guess makes the backend refuse a good radio, while omitting it skips the check. Cross-flashing inside the MD-UV380 family soft-bricks the radio, so this is the guard against it."
+        },
+        "block": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "description": "Bytes per CPS data request. Omit unless hardware says otherwise: cps_client already defaults to 32, qdmr's block size, on every path, so declaring 32 buys nothing. Set a smaller value only for a radio or cable that cannot hold a full block -- a mid-sector serial fault is the symptom."
         }
       }
     },
