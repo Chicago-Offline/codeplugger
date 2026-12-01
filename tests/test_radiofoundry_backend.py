@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -125,6 +126,91 @@ def test_identify_refuses_a_radio_of_the_wrong_model(
     )
     with pytest.raises(RadioFoundryError, match="refusing to continue"):
         RadioFoundryCps(root=_checkout(tmp_path)).identify(_target())
+
+
+def test_identify_allows_a_board_that_declares_no_radio_type(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Type 6 is the firmware's fallback, not an answer.
+
+    cps_openfw.c reports 6 when a board installs no radio_type callback, and
+    prints it as MD-UV380. The DM-32 is such a board -- RadioFoundry's own
+    dm32_migrate.py asserts radio_type == 6 for it -- so reading 6 as an
+    identity refused every correct DM-32 write.
+    """
+
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run",
+        _fake_run([], {"info": "radio_type=6\nmodel=MD-UV380\nflash_id=0x4018\n"}),
+    )
+    fields = RadioFoundryCps(root=_checkout(tmp_path)).identify(_target())
+    assert fields["model"] == "MD-UV380"
+
+
+def test_identify_still_refuses_a_declared_mismatch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A board that did answer still has to answer correctly."""
+
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run",
+        _fake_run([], {"info": "radio_type=7\nmodel=RT3S\n"}),
+    )
+    with pytest.raises(RadioFoundryError, match="refusing to continue"):
+        RadioFoundryCps(root=_checkout(tmp_path)).identify(_target())
+
+
+def test_info_retries_a_silent_first_reply(tmp_path: Path, monkeypatch) -> None:
+    """A silent first frame does not mean a silent radio.
+
+    info is the liveness gate, so one empty reply used to abort the whole
+    program run before anything was built or backed up. A DM-32 on this bench
+    answered on attempt 3 after two empty replies.
+    """
+
+    calls: list[int] = []
+
+    def flaky(command, **kwargs):
+        calls.append(1)
+        if len(calls) < 3:
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="error: R 9 0x0 32: reply b''"
+            )
+        return SimpleNamespace(
+            returncode=0, stdout="radio_type=6\nmodel=MD-UV380\n", stderr=""
+        )
+
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run", flaky
+    )
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.time.sleep", lambda _seconds: None
+    )
+    fields = RadioFoundryCps(root=_checkout(tmp_path)).info(_target())
+    assert fields["model"] == "MD-UV380"
+    assert len(calls) == 3
+
+
+def test_info_gives_up_after_the_last_attempt(tmp_path: Path, monkeypatch) -> None:
+    """Retrying forever would hide a radio that is genuinely not there."""
+
+    calls: list[int] = []
+
+    def silent(command, **kwargs):
+        calls.append(1)
+        return SimpleNamespace(
+            returncode=1, stdout="", stderr="error: R 9 0x0 32: reply b''"
+        )
+
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run", silent
+    )
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.time.sleep", lambda _seconds: None
+    )
+    with pytest.raises(RadioFoundryError, match="info failed"):
+        RadioFoundryCps(root=_checkout(tmp_path)).info(_target(), attempts=3)
+    assert len(calls) == 3
 
 
 # -- the retry guard ------------------------------------------------------

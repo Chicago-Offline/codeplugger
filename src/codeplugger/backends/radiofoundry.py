@@ -45,10 +45,22 @@ class RadioFoundryError(RuntimeError):
     """Raised when a RadioFoundry CPS operation cannot complete."""
 
 
+# Firmware reports this when a board installs no radio_type callback, so it
+# means "this board did not say" as often as it means MD-UV380. See identify().
+_UNDECLARED_RADIO_TYPE = "6"
+
 # The radio reboots and re-enumerates when a CPS or dmrconf session closes; on
 # macOS the tty node disappears for roughly five seconds. Measured against a
 # DM-1701 (firmware git 62db1bae): the first read after a write failed every
 # time, a later one succeeded every time.
+# info is the liveness gate, so a single silent reply used to abort the whole
+# program run before anything was built or backed up. The link is not reliably
+# awake on the first frame: a DM-32 answered on attempt 3 after two empty
+# replies, having answered nothing at all until it was power-cycled. Retrying
+# the identity read costs seconds and removes a whole class of false failure.
+INFO_ATTEMPTS = 4
+INFO_DELAY_S = 3.0
+
 READ_ATTEMPTS = 6
 READ_DELAY_S = 3.0
 
@@ -278,10 +290,31 @@ class RadioFoundryCps:
 
     # -- operations -------------------------------------------------------
 
-    def info(self, target: RadioFoundryTarget) -> dict[str, str]:
-        """Read the radio's identity. The liveness gate before anything else."""
+    def info(
+        self,
+        target: RadioFoundryTarget,
+        *,
+        attempts: int = INFO_ATTEMPTS,
+        delay: float = INFO_DELAY_S,
+    ) -> dict[str, str]:
+        """Read the radio's identity. The liveness gate before anything else.
 
-        out = self._run(target, ["info"], operation="info")
+        Retried, because a silent first frame does not mean a silent radio.
+        """
+
+        last: RadioFoundryError | None = None
+        out = ""
+        for attempt in range(1, max(1, attempts) + 1):
+            try:
+                out = self._run(target, ["info"], operation="info")
+                break
+            except RadioFoundryError as exc:
+                last = exc
+                if attempt == max(1, attempts):
+                    raise
+                time.sleep(delay)
+        else:  # pragma: no cover - the loop either breaks or raises
+            raise last if last else RadioFoundryError("info failed")
         fields: dict[str, str] = {}
         for line in out.splitlines():
             if "=" in line:
@@ -297,11 +330,30 @@ class RadioFoundryCps:
         Writing an MD-UV380-family image to the wrong board in the family is
         exactly the mistake that soft-bricks one, so the declared model is
         checked before a write rather than trusted.
+
+        The check has to know when the radio did not actually answer. Firmware
+        fills the field from the board table and falls back when a board
+        installs no callback, in `core/cps/cps_openfw.c`::
+
+            put32le(&p[4], board.cps != NULL && board.cps->radio_type != NULL
+                           ? board.cps->radio_type() : 6);
+
+        So type 6 means either "this is an MD-UV380" or "this board did not
+        say", and the two are indistinguishable on the wire. The DM-32 is a
+        board that does not say: RadioFoundry's own DM-32 tooling asserts
+        `cps.info()["radio_type"] == 6` for it. Treating 6 as an identity
+        would refuse every correct DM-32 write, so an undeclared type is
+        reported and allowed through. A type the radio did declare still has
+        to match.
         """
 
         fields = self.info(target)
         found = fields.get("model", "")
-        if target.model and target.model.lower() not in found.lower():
+        if not target.model:
+            return fields
+        if fields.get("radio_type", "").strip() == _UNDECLARED_RADIO_TYPE:
+            return fields
+        if target.model.lower() not in found.lower():
             raise RadioFoundryError(
                 f"radio reports model '{found}', but this radio entry expects "
                 f"'{target.model}'; refusing to continue"
