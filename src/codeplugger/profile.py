@@ -259,8 +259,21 @@ def _spacer_target(value: Any) -> int | None:
 
 
 def _load_mapping(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
+    """Read one YAML mapping, reporting bad YAML as a profile problem.
+
+    Unparseable YAML has to arrive as ProfileValidationError like every other
+    complaint about a file. Callers that scan a whole repository skip files
+    that fail to load, and a raw YAMLError walks straight past that guard: a
+    single qdmr backup carrying a !default tag -- which SafeLoader has no
+    constructor for -- would end the run with a traceback, even though the
+    file was only ever a scan candidate and no profile was missing.
+    """
+
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = yaml.safe_load(handle) or {}
+    except yaml.YAMLError as exc:
+        raise ProfileValidationError(f"{path}: could not parse YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ProfileValidationError(f"{path}: expected a mapping")
     return data

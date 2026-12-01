@@ -10,9 +10,11 @@ import tempfile
 import pytest
 import yaml
 
+from codeplugger.catalog import _scan_for_profiles
 from codeplugger.profile import (
     ProfileValidationError,
     _load_and_validate_profile,
+    _load_mapping,
     load_and_validate_profile,
 )
 from codeplugger.exporters.chirp_csv import chirp_csv_from_resolved
@@ -2692,3 +2694,55 @@ def test_profile_rejects_tx_permitted_true() -> None:
                 [root / "ssrf"],
                 radio_root=root / "radios",
             )
+
+
+# -- files that are not profiles ------------------------------------------
+
+
+QDMR_BACKUP = """version: "0.1"
+settings:
+  introLine1: Hello
+  defaultID: !default
+channels:
+  - digital:
+      id: ch1
+      name: Repeater
+      radioId: !default
+"""
+
+
+def test_a_qdmr_backup_is_reported_as_a_profile_problem(tmp_path: Path) -> None:
+    """SafeLoader has no constructor for qdmr's !default tag."""
+
+    backup = tmp_path / "backup.yaml"
+    backup.write_text(QDMR_BACKUP, encoding="utf-8")
+
+    with pytest.raises(ProfileValidationError) as caught:
+        _load_mapping(backup)
+
+    message = str(caught.value)
+    assert "could not parse YAML" in message
+    assert str(backup) in message
+    assert "!default" in message
+
+
+def test_scanning_a_repo_steps_over_a_qdmr_backup(tmp_path: Path) -> None:
+    """One unparseable file in a repo must not end the run.
+
+    A scan looks at every YAML file it can find, so a radio backup sitting in
+    radios/*/backups/ becomes a candidate even though nobody offered it as a
+    profile. Before the fix the raw YAMLError walked past the scan's guard and
+    killed the build with a traceback.
+    """
+
+    root = tmp_path / "profiles-repo"
+    (root / "profiles").mkdir(parents=True)
+    _write_profile(root / "profiles" / "real.yml", ["asg_one"])
+    backups = root / "radios" / "test_radio" / "backups"
+    backups.mkdir(parents=True)
+    (backups / "2026-01-01.yaml").write_text(QDMR_BACKUP, encoding="utf-8")
+
+    found = _scan_for_profiles(root)
+
+    assert [path.name for path in found] == ["real.yml"]
+

@@ -138,6 +138,17 @@ def programming_path(capabilities: Mapping[str, Any]) -> ProgrammingPath:
             file_name=_EXPORT_FILE_NAMES["benlink-plan"],
             backend="benlink",
         )
+    if "radiofoundry_cps" in capabilities:
+        # Before the dmrconf block, and deliberately: a RadioFoundry radio
+        # still exports qdmr YAML and still uses dmrconf to encode it, so it
+        # carries both blocks. Only the transport differs, and the CPS one is
+        # the specific answer.
+        return ProgrammingPath(
+            export_format="qdmr-yaml",
+            file_name=_EXPORT_FILE_NAMES["qdmr-yaml"],
+            backend="radiofoundry-cps",
+            radio_key=str(capabilities["radiofoundry_cps"]["dmrconf_radio_key"]),
+        )
     if "dmrconf" in capabilities:
         return ProgrammingPath(
             export_format="qdmr-yaml",

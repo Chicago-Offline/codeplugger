@@ -523,6 +523,29 @@ def _program(build: Build, args: argparse.Namespace) -> None:
         )
         return
 
+    if backend == "radiofoundry-cps":
+        from .backends.radiofoundry import (
+            RadioFoundryCps,
+            RadioFoundryTarget,
+            radiofoundry_root,
+        )
+
+        target = RadioFoundryTarget.from_capabilities(capabilities)
+        RadioFoundryCps(
+            root=radiofoundry_root(getattr(args, "rfoundry_root", None)),
+            artifact_store=build.store,
+            dmrconf=args.dmrconf,
+            port=str(args.port) if args.port else None,
+        ).write(
+            build.export_path,
+            target=target,
+            backup=directory / f"backup-{stamp}.bin",
+            read_back=directory / f"read-back-{stamp}.bin",
+            work_dir=directory / "rfoundry-work",
+            confirm=True,
+        )
+        return
+
     raise CommandError(f"no programming backend named '{backend}'")
 
 
@@ -731,6 +754,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     tools.add_argument("--chirp-writer", default="chirp-writer")
     tools.add_argument("--dmrconf", default="dmrconf")
     tools.add_argument("--p64tool", default="p64tool")
+    tools.add_argument(
+        "--rfoundry-root",
+        default=None,
+        help=(
+            "RadioFoundry checkout holding tools/cps_client.py "
+            "(default: $RFOUNDRY_ROOT, then a sibling RadioFoundry directory)"
+        ),
+    )
     program.set_defaults(handler=_command_program)
 
     args = parser.parse_args(argv)

@@ -293,6 +293,47 @@
         }
       }
     },
+    "radiofoundry_cps": {
+      "type": "object",
+      "description": "How the `radiofoundry-cps` backend addresses this radio. Present for radios running RadioFoundry firmware, which speaks its own CPS protocol. Takes precedence over a `dmrconf` block on the same radio: both are usually present because dmrconf still encodes the image, but only CPS moves it over the wire.",
+      "required": [
+        "dmrconf_radio_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "dmrconf_radio_key": {
+          "type": "string",
+          "description": "qdmr radio key used for the YAML-to-image leg only, never for transport. A driver whose device I/O is broken against this firmware is still correct here, because only its encoder is used.",
+          "pattern": "^[a-z0-9]+$"
+        },
+        "regions": {
+          "type": "string",
+          "default": "codeplug",
+          "description": "Flash regions `cps_client` moves. `codeplug` covers channels, zones, contacts and group lists while leaving calibration and radio settings untouched, which is the conservative choice for a codeplug write.",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "offset": {
+          "type": "string",
+          "description": "Base address of the codeplug image on the wire, as a hex string, when the firmware does not map it at zero. The DM-32UV needs `0x700000`; writing it at the wrong base is how one gets bricked.",
+          "pattern": "^0x[0-9a-fA-F]+$"
+        },
+        "board": {
+          "type": "string",
+          "description": "Board identifier passed to `cps_client --board`. Omit to let the client derive it from the radio type, which is correct unless a board has been verified against hardware.",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "model": {
+          "type": "string",
+          "description": "Substring the radio must report in `cps_client info` before a write proceeds. Set only from a model string seen on real hardware: an unverified guess makes the backend refuse a good radio, while omitting it skips the check. Cross-flashing inside the MD-UV380 family soft-bricks the radio, so this is the guard against it."
+        },
+        "block": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "description": "Bytes per CPS data request. Omit unless hardware says otherwise: cps_client already defaults to 32, qdmr's block size, on every path, so declaring 32 buys nothing. Set a smaller value only for a radio or cable that cannot hold a full block -- a mid-sector serial fault is the symptom."
+        }
+      }
+    },
     "p64tool": {
       "type": "object",
       "description": "How the `p64tool` backend addresses this radio. The P4 has no from-scratch encoder: a codeplug is produced by editing a baseline decoded from a device, which is why this block records that requirement rather than a model string.",

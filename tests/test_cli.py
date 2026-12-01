@@ -79,23 +79,33 @@ def test_a_radio_with_no_backend_still_exports() -> None:
 @pytest.mark.parametrize(
     "radio_id", ["baofeng_dm1701_radiofoundry", "retevis_rt3s_radiofoundry"]
 )
-def test_radiofoundry_usb_radios_program_as_openuv380(radio_id: str) -> None:
-    # RadioFoundry answers qdmr's open-firmware CPS protocol, so the STM32
-    # radios take the same dmrconf path as their OpenGD77 siblings.
+def test_radiofoundry_usb_radios_program_over_cps(radio_id: str) -> None:
+    # RadioFoundry speaks a CPS protocol of its own, so transport goes through
+    # its own client even though dmrconf still encodes the image. These radios
+    # carry both blocks; the CPS one has to win.
     path = programming_path(find_radio(radio_id).capabilities)
     assert (path.backend, path.radio_key, path.export_format) == (
-        "dmrconf",
+        "radiofoundry-cps",
         "openuv380",
         "qdmr-yaml",
     )
 
 
-def test_radiofoundry_dm32_is_export_only() -> None:
-    # No USB, and RadioFoundry keeps the image 7 MB into flash where qdmr's
-    # driver cannot reach it; the YAML goes through dm32_migrate.py instead.
+def test_radiofoundry_dm32_programs_over_cps() -> None:
+    # RadioFoundry keeps the image 7 MB into flash, where qdmr's driver cannot
+    # reach it. cps_client can, given the offset the capabilities file
+    # declares, so the DM-32 is no longer export-only.
     path = programming_path(find_radio("baofeng_dm32_radiofoundry").capabilities)
     assert path.export_format == "qdmr-yaml"
-    assert path.can_program is False
+    assert path.can_program is True
+    assert path.backend == "radiofoundry-cps"
+
+
+def test_radiofoundry_dm32_declares_its_flash_offset() -> None:
+    """Writing the DM-32 image at base zero is how one gets bricked."""
+
+    capabilities = find_radio("baofeng_dm32_radiofoundry").capabilities
+    assert capabilities["radiofoundry_cps"]["offset"] == "0x700000"
 
 
 def test_radiofoundry_entries_share_the_opengd77_limits() -> None:
