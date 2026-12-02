@@ -184,6 +184,15 @@ What it needs:
   `--rfoundry-root`, then `$RFOUNDRY_ROOT`, then a `RadioFoundry` directory
   next to the codeplugger checkout. The checkout's `.venv/bin/python` is used
   when it exists, since that is where its dependencies are installed.
+- That checkout at a revision a write has been verified against, currently
+  only `62db1bae`, with no tracked file under `tools/` modified. The backend
+  runs and imports upstream's tools from the checkout, so a `git pull` there
+  changes what is sent to the radio. A write from any other revision, an
+  edited `tools/`, or a directory that is not a git checkout is refused
+  before the radio is contacted, unless `--allow-unverified-rfoundry` is
+  passed. Reads are not gated. The list is `VERIFIED_REVISIONS` in
+  `backends/radiofoundry.py`; add a commit only after a write through it has
+  read back clean.
 - `dmrconf` on the path, or named with `--dmrconf`.
 - `--port` for a radio on a programming cable, which means every DM-32UV.
   Without it `cps_client` only finds a single USB `1FC9:0094` device, which is
@@ -220,24 +229,28 @@ The radio's `capabilities.json` says how to address it:
 The write gates, in order:
 
 1. `confirm=True`, and a backup path that does not already exist.
-2. `cps_client info` must answer, and the reported model must contain `model`
+2. The RadioFoundry checkout must be at a verified revision with `tools/`
+   unmodified, or the run must opt in. Either way the revision is written to
+   the operation log as a `revision` entry, so the log names the code that
+   produced a write.
+3. `cps_client info` must answer, and the reported model must contain `model`
    when the entry declares one. The identity read is retried, because the
    link is not always awake on the first frame. A radio reporting radio type 6
    skips the model check, because 6 is what the firmware sends for any board
    that declares no type of its own (the DM-32UV is one), so it identifies
    nothing.
-3. A full read of the configured regions into the backup, retried across the
+4. A full read of the configured regions into the backup, retried across the
    post-session reboot.
-4. The export is encoded and flattened into the image the CPS wire wants.
-5. The write. A serial fault mid-write is retried up to three times; a resumed
+5. The export is encoded and flattened into the image the CPS wire wants.
+6. The write. A serial fault mid-write is retried up to three times; a resumed
    attempt only re-sends sectors that still differ. A refusal from the radio
    is not retried.
-6. A read-back into the read-back path, with the same retry as the backup.
-7. `cps_client verify`, a byte-for-byte compare. If it disagrees, the
+7. A read-back into the read-back path, with the same retry as the backup.
+8. `cps_client verify`, a byte-for-byte compare. If it disagrees, the
    read-back is decoded with `dmrconf` and compared against the codeplug that
    was sent, and only a mismatch there fails the write.
 
-The fallback in step 7 exists because a byte compare flags good writes. On a
+The fallback in step 8 exists because a byte compare flags good writes. On a
 DM-1701 whose decoded read-back was identical to the YAML sent, the compare
 still reported 8,634 differing bytes: 26 in the VFO A scratch area, which the
 radio rewrites, and 8,608 of padding between image sections that is never

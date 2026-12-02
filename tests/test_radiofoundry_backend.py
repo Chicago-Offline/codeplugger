@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
+from codeplugger.artifacts import ArtifactStore
 from codeplugger.backends.radiofoundry import (
+    VERIFIED_REVISIONS,
+    CheckoutRevision,
     RadioFoundryCps,
     RadioFoundryError,
     RadioFoundryTarget,
+    checkout_revision,
     radiofoundry_root,
 )
 
@@ -87,13 +93,14 @@ def test_target_rejects_a_radio_without_the_block() -> None:
 # -- command construction -------------------------------------------------
 
 
-def test_offset_and_board_reach_the_command_line(tmp_path: Path) -> None:
+def test_offset_and_board_reach_the_command_line(tmp_path: Path, monkeypatch) -> None:
     calls: list[list[str]] = []
     root = _checkout(tmp_path)
     cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
-    import codeplugger.backends.radiofoundry as module
-
-    module.subprocess.run = _fake_run(calls, {"info": INFO})  # type: ignore[assignment]
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run",
+        _fake_run(calls, {"info": INFO}),
+    )
     cps.info(_target(DM32))
 
     command = calls[0]
@@ -302,6 +309,125 @@ def test_write_refuses_to_overwrite_an_earlier_backup(tmp_path: Path) -> None:
         )
 
 
+# -- checkout revision ----------------------------------------------------
+
+
+def _git(root: Path, *args: str) -> str:
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _commit(root: Path) -> str:
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "tools")
+    return _git(root, "rev-parse", "HEAD")
+
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+
+
+@needs_git
+def test_revision_reads_head_and_notices_an_edited_tool(tmp_path: Path) -> None:
+    """A checkout at the right commit with an edited tool is not that commit."""
+
+    root = _checkout(tmp_path)
+    head = _commit(root)
+    assert checkout_revision(root) == CheckoutRevision(commit=head, dirty=False)
+
+    (root / "tools" / "codeplug_port.py").write_text("# edited\n")
+    assert checkout_revision(root) == CheckoutRevision(commit=head, dirty=True)
+
+
+@needs_git
+def test_a_plain_directory_does_not_borrow_an_enclosing_repository(
+    tmp_path: Path,
+) -> None:
+    """git walks upward, so a vendored copy would report somebody else's HEAD."""
+
+    root = _checkout(tmp_path)
+    _commit(tmp_path)
+    assert checkout_revision(root) == CheckoutRevision(commit=None)
+
+
+def _at(monkeypatch, revision: CheckoutRevision) -> None:
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.checkout_revision", lambda _root: revision
+    )
+
+
+def test_write_stops_at_an_unverified_revision_before_the_radio(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run",
+        _fake_run(calls, {"info": INFO}),
+    )
+    _at(monkeypatch, CheckoutRevision(commit="f" * 40))
+    store = ArtifactStore(tmp_path, "baofeng_dm1701_radiofoundry", "bench")
+
+    with pytest.raises(RadioFoundryError, match="ffffffff.*--allow-unverified-rfoundry"):
+        RadioFoundryCps(root=_checkout(tmp_path), artifact_store=store).write(
+            Path("codeplug.yaml"),
+            target=_target(),
+            backup=tmp_path / "b.bin",
+            read_back=tmp_path / "r.bin",
+            confirm=True,
+        )
+
+    assert calls == []
+    record = json.loads(store.log_path.read_text().splitlines()[-1])
+    assert (record["operation"], record["status"]) == ("revision", "failure")
+
+
+def test_edited_tools_at_a_verified_commit_are_still_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _at(monkeypatch, CheckoutRevision(commit=VERIFIED_REVISIONS[0], dirty=True))
+    with pytest.raises(RadioFoundryError, match="local changes under tools/"):
+        RadioFoundryCps(root=_checkout(tmp_path)).check_revision()
+
+
+def test_the_operation_log_names_the_revision_a_write_ran_at(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = ArtifactStore(tmp_path, "baofeng_dm1701_radiofoundry", "bench")
+    root = _checkout(tmp_path)
+
+    _at(monkeypatch, CheckoutRevision(commit=VERIFIED_REVISIONS[0]))
+    RadioFoundryCps(root=root, artifact_store=store).check_revision()
+    _at(monkeypatch, CheckoutRevision(commit="f" * 40))
+    RadioFoundryCps(
+        root=root, artifact_store=store, allow_unverified_revision=True
+    ).check_revision()
+
+    verified, allowed = (
+        json.loads(line) for line in store.log_path.read_text().splitlines()
+    )
+    assert verified["status"] == "success"
+    assert VERIFIED_REVISIONS[0][:8] in verified["detail"]
+    assert "(verified)" in verified["detail"]
+    assert allowed["status"] == "success"
+    assert "ffffffff" in allowed["detail"] and "unverified" in allowed["detail"]
+
+
 # -- checkout discovery ---------------------------------------------------
 
 
@@ -411,7 +537,7 @@ def test_block_is_absent_unless_the_capabilities_ask_for_it() -> None:
     assert _target().block is None
 
 
-def test_a_declared_block_reaches_the_command_line(tmp_path: Path) -> None:
+def test_a_declared_block_reaches_the_command_line(tmp_path: Path, monkeypatch) -> None:
     caps = {
         "id": "slow_cable_radio",
         "radiofoundry_cps": {"dmrconf_radio_key": "openuv380", "block": 16},
@@ -422,9 +548,10 @@ def test_a_declared_block_reaches_the_command_line(tmp_path: Path) -> None:
     calls: list[list[str]] = []
     root = _checkout(tmp_path)
     cps = RadioFoundryCps(root=root, port="/dev/cu.usbmodem1", python="python3")
-    import codeplugger.backends.radiofoundry as module
-
-    module.subprocess.run = _fake_run(calls, {"info": INFO})  # type: ignore[assignment]
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run",
+        _fake_run(calls, {"info": INFO}),
+    )
     cps.info(target)
 
     command = calls[0]

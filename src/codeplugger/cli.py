@@ -536,6 +536,9 @@ def _program(build: Build, args: argparse.Namespace) -> None:
             artifact_store=build.store,
             dmrconf=args.dmrconf,
             port=str(args.port) if args.port else None,
+            allow_unverified_revision=bool(
+                getattr(args, "allow_unverified_rfoundry", False)
+            ),
         ).write(
             build.export_path,
             target=target,
@@ -760,6 +763,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=(
             "RadioFoundry checkout holding tools/cps_client.py "
             "(default: $RFOUNDRY_ROOT, then a sibling RadioFoundry directory)"
+        ),
+    )
+    tools.add_argument(
+        "--allow-unverified-rfoundry",
+        action="store_true",
+        help=(
+            "write from a RadioFoundry checkout that is not at a revision a "
+            "write has been hardware-verified against"
         ),
     )
     program.set_defaults(handler=_command_program)

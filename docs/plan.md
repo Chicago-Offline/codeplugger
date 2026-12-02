@@ -655,14 +655,17 @@ Known gaps not tracked by an item above:
 - Several real capabilities (call-sign database size, APRS positioning
   systems, encryption key slots, SSB receive on the UV-K5) have no schema
   field and live only in `notes`. Fine until a check needs one.
-- The `radiofoundry-cps` backend runs whatever RadioFoundry checkout it is
-  pointed at. Nothing pins or checks the revision, and both hardware runs
-  were against one (`62db1bae`). It imports `codeplug_port.py` rather than
-  copying it, so upstream changes arrive unreviewed, and it carries two
-  workarounds for behaviour at that revision: the group-list cleanup is
-  switched off because it drops every list from qdmr 0.15.1's export, and
-  serial faults are retried around a write loop that does not catch them
-  itself.
+- The `radiofoundry-cps` backend imports `codeplug_port.py` from a
+  RadioFoundry checkout rather than copying it. Since 2026-12-02 a write is
+  refused unless that checkout is at a hardware-verified revision (only
+  `62db1bae` so far) with `tools/` unmodified, or the run passes
+  `--allow-unverified-rfoundry`, and the revision is recorded in the
+  operation log. What remains is that the verified list has one entry, so
+  every upstream pull needs a fresh hardware write before it is usable
+  without the opt-in, and the backend still carries two workarounds for
+  behaviour at that revision: the group-list cleanup is switched off because
+  it drops every list from qdmr 0.15.1's export, and serial faults are
+  retried around a write loop that does not catch them itself.
 
 ## Later
 

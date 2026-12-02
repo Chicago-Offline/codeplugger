@@ -81,6 +81,13 @@ ROOT_ENV = "RFOUNDRY_ROOT"
 #: Last-resort guess: a RadioFoundry checkout sitting beside this one.
 SIBLING_DEFAULT = Path(__file__).resolve().parents[3].parent / "RadioFoundry"
 
+#: RadioFoundry commits a write has been hardware-verified against. The backend
+#: executes `tools/cps_client.py` and imports `tools/codeplug_port.py` out of
+#: the checkout, so whatever revision is checked out is the code that talks to
+#: the radio. Add a commit here only after a write through it has read back
+#: clean on a radio.
+VERIFIED_REVISIONS = ("62db1bae38969bf5ac72764376b31416ba55a71e",)
+
 #: Flash regions to move. `codeplug` is the pair of ranges holding channels,
 #: zones, contacts and group lists, and leaves calibration and the radio's own
 #: settings alone -- the conservative choice for a codeplug write.
@@ -114,6 +121,58 @@ def radiofoundry_root(explicit: Path | str | None = None) -> Path:
         "could not find a RadioFoundry checkout containing tools/cps_client.py; "
         f"set {ROOT_ENV} or pass --rfoundry-root (tried: {tried})"
     )
+
+
+@dataclass(frozen=True)
+class CheckoutRevision:
+    """Which RadioFoundry code a checkout would run.
+
+    `commit` is None when the directory is not a git checkout, which leaves
+    nothing to compare. `dirty` covers tracked files under `tools/` only: that
+    directory holds everything this backend runs or imports, and a firmware
+    developer's uncommitted source changes elsewhere do not reach the radio
+    through it.
+    """
+
+    commit: str | None
+    dirty: bool = False
+
+    @property
+    def verified(self) -> bool:
+        return self.commit in VERIFIED_REVISIONS and not self.dirty
+
+    def describe(self) -> str:
+        if self.commit is None:
+            return "not a git checkout"
+        return self.commit[:8] + (" with local changes under tools/" if self.dirty else "")
+
+
+def checkout_revision(root: Path) -> CheckoutRevision:
+    """Read the commit a RadioFoundry checkout is at, and whether tools/ is modified."""
+
+    def git(*args: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(root), *args],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except OSError:
+            return None
+        return result.stdout if result.returncode == 0 else None
+
+    # --show-toplevel guards against a plain directory nested inside some
+    # other repository, whose HEAD would otherwise be reported as this one's.
+    top = git("rev-parse", "--show-toplevel")
+    if top is None or Path(top.strip()).resolve() != Path(root).resolve():
+        return CheckoutRevision(commit=None)
+    head = git("rev-parse", "HEAD")
+    if head is None or not head.strip():
+        return CheckoutRevision(commit=None)
+    status = git("status", "--porcelain", "--untracked-files=no", "--", "tools")
+    # An unreadable status is treated as dirty: it cannot be shown to be clean.
+    return CheckoutRevision(commit=head.strip(), dirty=status is None or bool(status.strip()))
 
 
 def _interpreter(root: Path) -> str:
@@ -222,6 +281,8 @@ class RadioFoundryCps:
     dmrconf: Path | str = "dmrconf"
     port: str | None = None
     python: Path | str | None = None
+    #: Write from a checkout that is not at a hardware-verified revision.
+    allow_unverified_revision: bool = False
 
     # -- plumbing ---------------------------------------------------------
 
@@ -289,6 +350,38 @@ class RadioFoundryCps:
         )
 
     # -- operations -------------------------------------------------------
+
+    def check_revision(self) -> CheckoutRevision:
+        """Refuse to write from RadioFoundry code no write has been verified on.
+
+        Upstream's tools are run and imported from the checkout rather than
+        copied, so a `git pull` there changes what is sent to the radio with
+        nothing here having been reviewed or re-tested. The revision is
+        recorded in the operation log either way, so a write's evidence names
+        the code that produced it.
+        """
+
+        revision = checkout_revision(self.root)
+        command = ["git", "-C", str(self.root), "rev-parse", "HEAD"]
+        known = ", ".join(commit[:8] for commit in VERIFIED_REVISIONS)
+        if revision.verified:
+            self._record("revision", "success", command, (), f"{revision.describe()} (verified)")
+            return revision
+        detail = f"{revision.describe()}; verified: {known}"
+        if not self.allow_unverified_revision:
+            self._record("revision", "failure", command, (), detail)
+            raise RadioFoundryError(
+                f"the RadioFoundry checkout at {self.root} is {revision.describe()}, "
+                f"and writes have only been verified at {known}; check out a "
+                "verified revision or pass --allow-unverified-rfoundry"
+            )
+        self._record("revision", "success", command, (), f"{detail} (unverified, allowed)")
+        print(
+            f"warning: writing from an unverified RadioFoundry checkout "
+            f"({revision.describe()}; verified: {known})",
+            file=sys.stderr,
+        )
+        return revision
 
     def info(
         self,
@@ -587,7 +680,8 @@ class RadioFoundryCps:
     ) -> str:
         """Identify, back up, write, then prove the write by reading it back.
 
-        The order is the point. Nothing is written before a backup exists on
+        The order is the point. Nothing reaches the radio from a checkout at
+        an unverified revision, nothing is written before a backup exists on
         disk, and the call does not return success until the radio has been
         read again and matched against what was sent.
         """
@@ -597,6 +691,7 @@ class RadioFoundryCps:
         if backup.exists():
             raise RadioFoundryError(f"backup path '{backup}' already exists")
 
+        self.check_revision()
         self.identify(target)
         self.read(target, backup)
 
