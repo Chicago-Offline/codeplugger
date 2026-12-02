@@ -206,6 +206,86 @@ ssrf_root:
 A profile collection passed to `--profile` as a git URL or directory may ship
 SSRF data of its own under `ssrf/`; it is used as an overlay automatically.
 
+## Starting from a radio you already have
+
+`codeplugger import` drafts a profile from a radio that is already programmed.
+It reads a file saved from the radio, matches every memory against SSRF, and
+writes drafts for a person to review. It does not make a codeplug a data
+source: the output is profile and overlay *source*, and the flow stays one-way.
+
+```bash
+uv run codeplugger import --radio baofeng_uv5r_mini \
+  --image my-radio.csv --out ../my-drafts/uv5r \
+  --ssrf-root ../ssrf-lite/ssrf --ssrf-root ../our-ssrf/ssrf
+```
+
+`--radio` is required and is never guessed from the file. `--image` is a CHIRP
+CSV for now (File > Export to CSV in CHIRP); a binary `.img` is refused,
+because decoding one needs CHIRP's GPL drivers. Only radios that export as
+CHIRP CSV can be imported so far, and there is no `--port` yet. `--ssrf-root`
+works as it does everywhere else: pass your overlays so memories can match
+them.
+
+Each memory lands in one of three buckets:
+
+| Bucket | When | What is written |
+|---|---|---|
+| Exact | Frequency, transmit side, mode, bandwidth and tones agree with one assignment. | The assignment ID in the profile, with the radio's label as `display_name` where it differs. |
+| Reconcile | A station record agrees on frequency and on its name, but not on tone or bandwidth. | The assignment ID in the profile, plus an `overrides` entry in `ssrf/reconcile.yml` carrying the radio's values as a proposed correction. |
+| Draft | Anything else. | A new station record in `ssrf/drafts.yml` with a TODO, referenced by the profile with `tx_permitted: false`. |
+
+The name is required for a reconcile because frequencies are reused: the same
+repeater pair exists in many places with different tones, and a correction
+proposed on frequency alone would rewrite somebody else's system. A memory
+that shares a frequency with a record but not its name becomes a draft, and
+the records on that frequency are listed beside it as leads.
+
+Transmit is withheld on every draft that could transmit. A radio read is not
+authority to transmit, so the `tx_permitted: false` line stays until someone
+has confirmed the service and licence and removes it. A memory the radio
+stores unable to transmit, where SSRF would allow it, also gets
+`tx_permitted: false`.
+
+A memory counts as exact if it holds the record's tones or what the CHIRP
+exporter writes for them. The two differ where a record lists a tone on
+receive only, or a different tone each way: the exporter writes both as
+`TSQL`, and CHIRP's `TSQL` sends one tone both ways. Without that allowance a
+radio this project programmed would read back as disagreeing with its own
+source. The report lists the memories it applied to.
+
+The output directory holds:
+
+- `profile.yml`: one zone, in memory order, with `next_channel` spacers where
+  the radio leaves gaps.
+- `ssrf/`: an SSRF root holding `reconcile.yml` and `drafts.yml`, written only
+  when there is something to put in them. If any root you matched against
+  declares a precedence in `_root.yml`, this one declares a higher one so its
+  corrections still apply.
+- `report.md`: every memory and its bucket, what did not survive the read
+  (columns the format has but the importer does not read, settings it cannot
+  carry, memories that moved to a different number), and whether the draft
+  builds.
+
+That last part is checked, not assumed: after writing the drafts the importer
+resolves them the way `build` does and compares each built channel with the
+memory it came from. The report ends with the `codeplugger build` command for
+the draft, including the `--ssrf-root` for the drafted overlay.
+
+Guardrails:
+
+- The output directory must not exist. Nothing is ever overwritten.
+- It may not be inside an SSRF root, the installed `ssrf-lite` data, the
+  radio definitions, or a codeplugger checkout.
+- A real read carries unpublished frequencies and private channel names, and
+  on DMR radios it will carry IDs and contacts. The command warns about this
+  every time, and the warning is repeated at the top of the profile, both
+  overlay files and the report. Review the drafts before committing or
+  sharing any of them.
+
+Profiles number channels from 1 and only upward, so a radio with a channel in
+memory 0 imports with its numbering shifted; the report says how many
+channels moved.
+
 ## The resolved codeplug
 
 Inspect the normalized, exporter-neutral codeplug as deterministic YAML or

@@ -648,6 +648,42 @@ single maintainer's forks:
     `importers/` package mirroring `exporters/`, since each one is the
     inverse of an exporter that already exists.
 
+    **Phase 0 landed 2026-12-02**, tested against synthetic fixtures only:
+    nobody has imported a file read off a real radio yet.
+    `codeplugger import --radio ... --image ... --out ...` decodes CHIRP CSV
+    (`importers/chirp_csv.py`), matches in `importing.py`, and writes
+    `profile.yml`, an `ssrf/` overlay root and `report.md`. It then resolves
+    the draft as a build would and compares every built channel with its
+    memory, so "the result resolves" is checked on each run. Building the
+    UV-5R Mini example and importing the CSV gives back the example's
+    assignment list, labels included. Building it settled five things the
+    sketch above left open:
+    - `--image` takes CHIRP's CSV export, not a binary image. Decoding an
+      `.img` needs CHIRP's drivers, so it has to come from `chirp-writer`,
+      which has no export command yet. That is the first thing phase 1
+      needs.
+    - A near miss needs the name as well as the frequency. The same repeater
+      pair is in SSRF many times over with different tones, so a correction
+      proposed on frequency alone patches somebody else's system. Without a
+      matching name the memory is a draft and the same-frequency records are
+      listed as leads.
+    - A near miss on a channel-plan record is a draft, not a patch. Plan
+      channels are a list and overlay lists replace, and a tone on a national
+      plan frequency is a local use of it rather than a correction to the
+      plan.
+    - Every draft that could transmit is referenced with
+      `tx_permitted: false`. Otherwise a draft record would grant transmit on
+      the strength of a radio read.
+    - A memory holding what the CHIRP exporter writes for a record is exact
+      even where that is not what the record says. The exporter writes a
+      receive-only tone as `TSQL`, which also sends it, and 143
+      single-channel FM records in the pinned `ssrf-lite` have one; without
+      the allowance a radio this project programmed reads back as
+      disagreeing with its source.
+
+    Remaining: phases 1 and 2, decoders for the other export formats (qdmr
+    YAML, P4 TOML, benlink plan), and a first import of a real read.
+
 Known gaps not tracked by an item above:
 
 - Scan lists are membership-only (no priority channels) across exporters;

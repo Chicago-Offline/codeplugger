@@ -179,6 +179,20 @@ def _duplex_and_offset(channel: ResolvedChannel) -> tuple[str, str]:
     return duplex, _format_frequency(abs_diff)
 
 
+def is_narrow_fm(channel: ResolvedChannel) -> bool:
+    """True when an FM channel exports as CHIRP's NFM rather than FM.
+
+    Shared with the importer, which has to make the same call in reverse.
+    An explicit NFM chain is narrow by definition, even when the source
+    document never published a bandwidth to measure.
+    """
+
+    return (channel.mode or "FM").upper() == "NFM" or (
+        channel.bandwidth_khz is not None
+        and channel.bandwidth_khz <= NARROW_BANDWIDTH_KHZ
+    )
+
+
 def chirp_csv_from_resolved(codeplug: ResolvedCodeplug) -> str:
     """Return CHIRP CSV text for resolved analog channels."""
 
@@ -207,13 +221,7 @@ def chirp_csv_from_resolved(codeplug: ResolvedCodeplug) -> str:
         if mode == "AM":
             chirp_mode = "AM"
         else:
-            # An explicit NFM chain is narrow by definition, even when the
-            # source document never published a bandwidth to measure.
-            narrow = raw_mode == "NFM" or (
-                channel.bandwidth_khz is not None
-                and channel.bandwidth_khz <= NARROW_BANDWIDTH_KHZ
-            )
-            chirp_mode = "NFM" if narrow else "FM"
+            chirp_mode = "NFM" if is_narrow_fm(channel) else "FM"
         row = {
             "Location": str(number),
             "Name": channel.display_name,

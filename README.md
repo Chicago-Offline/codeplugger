@@ -81,6 +81,21 @@ entry to [site/codeplug-sources.json](site/codeplug-sources.json) and open a
 pull request. Being listed is also what gets its codeplugs built and published
 as downloads on every change.
 
+If the radio is already set up the way you like, start from it instead. Export
+its memories from CHIRP (File > Export to CSV) and `import` matches each one
+against SSRF, then writes a draft profile, a draft SSRF overlay for whatever
+did not match, and a report into a new directory:
+
+```bash
+uv run codeplugger import --radio baofeng_uv5r_mini \
+  --image my-radio.csv --out ../my-drafts/uv5r
+```
+
+Nothing is written anywhere else and the radio is not touched. The result is
+draft source to review, not a round trip, and it can hold private names and
+frequencies; see
+[docs/profiles.md](docs/profiles.md#starting-from-a-radio-you-already-have).
+
 For profiles you already own, the two original commands are unchanged:
 
 ```bash

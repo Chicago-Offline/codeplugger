@@ -42,6 +42,7 @@ from .catalog import (
     source_profiles,
 )
 from .fitting import FittedProfile, fit_use_case
+from .importing import PRIVACY_WARNING, import_codeplug
 from .profile import (
     DEFAULT_RADIO_ROOT,
     ProfileValidationError,
@@ -574,6 +575,41 @@ def _command_program(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- import ---------------------------------------------------------------
+
+
+def _command_import(args: argparse.Namespace) -> int:
+    radio = find_radio(args.radio, args.radio_root)
+    result = import_codeplug(
+        args.image,
+        radio,
+        args.out,
+        ssrf_roots=default_ssrf_roots(args.ssrf_root),
+        radio_root=args.radio_root,
+        profile_id=args.id,
+        profile_name=args.name,
+    )
+    total = len(result.matches)
+    print(f"{radio.name}: {total} memories read from {args.image}")
+    print(f"  exact:     {result.count('exact')}")
+    print(f"  reconcile: {result.count('reconcile')}  (tone or bandwidth differs from SSRF)")
+    print(f"  draft:     {result.count('draft')}  (no SSRF record; transmit withheld)")
+    print(f"  profile:   {result.profile_path}")
+    if result.overlay_root is not None:
+        print(f"  ssrf root: {result.overlay_root}")
+    print(f"  report:    {result.report_path}")
+    check = result.verification
+    if not check.resolves:
+        print(f"  builds:    not yet -- {check.detail}")
+    else:
+        print(
+            f"  builds:    yes; {total - len(check.mismatches)} of {total} "
+            "channels reproduce the radio's memory"
+        )
+    print(f"\nwarning: {PRIVACY_WARNING}", file=sys.stderr)
+    return 0
+
+
 # -- argument parsing -----------------------------------------------------
 
 
@@ -774,6 +810,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     program.set_defaults(handler=_command_program)
+
+    importer = subparsers.add_parser(
+        "import",
+        help="draft a profile from a radio that is already set up",
+        description=(
+            "Read a file saved from a radio, match every memory against SSRF, "
+            "and write a draft profile, a draft SSRF overlay and a report into "
+            "a new directory. Nothing else is written, and nothing is "
+            "overwritten."
+        ),
+    )
+    importer.add_argument(
+        "--radio",
+        required=True,
+        help="radio ID the file came from; never guessed from the file",
+    )
+    importer.add_argument(
+        "--image",
+        type=Path,
+        required=True,
+        help="file saved from the radio; CHIRP CSV (File > Export to CSV) so far",
+    )
+    importer.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="new directory for the drafts; must not exist",
+    )
+    importer.add_argument("--id", default=None, help="profile ID (default: import_<radio>)")
+    importer.add_argument("--name", default=None, help="profile name")
+    importer.add_argument(
+        "--ssrf-root",
+        type=Path,
+        action="append",
+        default=None,
+        help=(
+            "SSRF root to match against, in precedence order; repeat for "
+            "overlays (default: the data shipped in the installed ssrf-lite "
+            "package)"
+        ),
+    )
+    importer.add_argument("--radio-root", type=Path, default=DEFAULT_RADIO_ROOT)
+    importer.set_defaults(handler=_command_import)
 
     args = parser.parse_args(argv)
     if args.command in {"build", "program"}:
