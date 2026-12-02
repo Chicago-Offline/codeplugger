@@ -44,7 +44,7 @@ Working today:
 - One command from a boxed radio to a programmed one (`codeplugger`):
   `radios`, `use-cases` and `profiles` list what is supported, `build`
   compiles a use case or a community profile onto a radio, and `program`
-  writes it through whichever of the four backends that radio's
+  writes it through whichever of the five backends that radio's
   capabilities declare. No profile, no instance registry and no format
   knowledge required, which is the gap between "codeplugger supports your
   radio" and "you can use codeplugger". Nothing here is a second code
@@ -52,8 +52,8 @@ Working today:
   radio-support checks as a hand-written one, and writes go through the
   backends' existing confirm / backup / read-back gates. Which exporter and
   backend a radio uses is derived from its `capabilities.json` blocks
-  (`chirp`, `benlink`, `dmrconf`, `p64tool`), so adding a radio stays a
-  capabilities file.
+  (`chirp`, `benlink`, `radiofoundry_cps`, `dmrconf`, `p64tool`), so adding
+  a radio stays a capabilities file.
 - Fitting a use case to a radio does what the committed per-radio example
   profiles do by hand: drop the assignments the radio physically cannot
   use, then whole zones in the order the use case ranks them, until the
@@ -68,8 +68,10 @@ Working today:
   programmed directly; `--radio` picks the profile inside the collection,
   and two candidates for one radio is a question rather than a guess. A
   git URL is cloned once into a cache and its profiles are found by content
-  (schema 0.1 with a `radio`). Only git's ordinary transports are accepted,
-  because `ext::` would let a URL run commands.
+  (schema 0.1 with a `radio`); a file in the tree that is not parseable
+  YAML is skipped like any other non-profile, where a qdmr backup carrying
+  `!default` tags used to end the scan in a traceback. Only git's ordinary
+  transports are accepted, because `ext::` would let a URL run commands.
 - The registry (`site/codeplug-sources.json`) stays a reviewed allowlist --
   being listed is what gets a collection published as downloads -- but it
   is not a gate on use: a group can hand out a URL before anyone reviews
@@ -88,13 +90,21 @@ Working today:
 - Profile policy beyond plain channel lists: RX group lists, scan lists
   (membership only), per-assignment TX contact, profile inheritance
   (`extends`, with `zones_only`/`omit_zones` variants, radio-agnostic
-  abstract base profiles, and `--print-merged-profile` for review), and
+  abstract base profiles, and `--print-merged-profile` for review),
   namespaced `extensions` at the profile and assignment level for
-  exporter-native settings.
+  exporter-native settings, and a per-assignment `tx_permitted: false` that
+  makes a transmittable channel receive-only on one radio. That last one is
+  revoke-only: the schema pins it to `false` and `true` is a validation
+  error, because transmit permission comes from SSRF and a profile must
+  never be able to grant it. It is what lets the radios with `rx_only`
+  bands carry monitor-only channels without failing the TX band check.
 - Multi-identity DMR IDs: a registry instance may carry several `dmr_ids`
   (for example a licensed ID and an unregistered simplex ID) with a
   `default_dmr_id`; profiles bind one per zone or per assignment. Both the
-  qdmr and P4 exporters emit one radio ID per identity actually used.
+  qdmr and P4 exporters emit one radio ID per identity actually used, and
+  the qdmr exporter gives every identity in the registry a private-call
+  contact, so a transmission under a secondary ID shows a name rather than
+  a bare number on the fleet's other radios.
 - Channel facts derived from SSRF: bandwidth from the ITU emission
   designator, AM mode for airband receive-only assignments.
 - Registry-driven fleet dry run (`codeplugger-fleet`): resolves every
@@ -166,23 +176,48 @@ Working today:
   names, zones and DCS tones intact). The DM-1701 OpenGD77 entry is not
   badged: that firmware has never been flashed on the radio here.
 - RadioFoundry (MIT multi-mode firmware, radiofoundry.org) on the same
-  hardware: `baofeng_dm1701_radiofoundry` and `retevis_rt3s_radiofoundry`
-  are capabilities-only entries on the `openuv380` dmrconf path, because the
-  firmware stores the OpenGD77 image and speaks qdmr's open-firmware protocol
-  over USB `1FC9:0094`. `baofeng_dm32_radiofoundry` is export-only: no USB,
-  and the image sits 7 MB into flash where qdmr's driver cannot write, so
-  the YAML goes through RadioFoundry's `dm32_migrate.py restore --yaml`.
-  A test pins all three to the OpenGD77 limits. **DM-1701 hardware-verified
-  2026-11-30** (`eam_dm1701_01`, 278 channels / 30 zones, read-back decoded
-  equal to the intended image); that run added `--port` -> `--device`
-  plumbing to the dmrconf backend (macOS lists `cu.*` and `tty.*` as two
-  devices and qdmr refuses to choose), a CLI `--init-codeplug` flag, and a
-  read-back retry because the radio reboots off USB on dmrconf's closing
-  command. RT3S and DM-32UV entries remain unbadged.
+  hardware and on the DM-32UV: `baofeng_dm1701_radiofoundry`,
+  `retevis_rt3s_radiofoundry` and `baofeng_dm32_radiofoundry`. The firmware
+  stores the OpenGD77 image, so all three export qdmr YAML against the
+  OpenGD77 limits (a test pins them together), but `codeplugger program`
+  writes them with a fifth backend, `radiofoundry-cps`
+  (`backends/radiofoundry.py`), which drives RadioFoundry's own
+  `tools/cps_client.py` out of a checkout (`--rfoundry-root`,
+  `$RFOUNDRY_ROOT`, or a sibling directory). The transport moved for three
+  reasons. The DM-32UV has no USB and keeps the image at wire offset
+  `0x700000`, where qdmr's driver cannot reach, so the entry was
+  export-only until this backend existed. dmrconf's sessions leave the
+  radio rebooting off USB, so cold reads fail. And CPS can compare the
+  radio against an image, where dmrconf can only archive a read-back.
+  dmrconf keeps the one job only it can do, encoding the YAML, through
+  RadioFoundry's `codeplug_port.py`, which is imported from the checkout
+  rather than copied and which restores the TX contacts qdmr's encoder
+  drops. The gates are the house pattern (confirm, identity, mandatory
+  backup, write, read-back, verify) with two bench lessons built in. A
+  byte compare is the wrong judge of a write: a DM-1701 whose decoded
+  read-back matched the YAML sent line for line still differed in 8,634
+  bytes, all of them VFO A scratch the radio rewrites or padding that is
+  never sent, so a failed byte compare falls back to decoding the read-back
+  and comparing that. And radio type 6 is not an identity: it is the
+  firmware's fallback for a board that declares none, the DM-32UV is such
+  a board, and reading it as "MD-UV380" refused every correct DM-32 write.
+  **Hardware-verified 2026-12-01** on the DM-32UV (`eam_dm32_02`, 279
+  channels / 30 zones / 23 contacts / 5 group lists, decoded read-back
+  identical to the codeplug sent) and on the DM-1701 (the same counts,
+  decoded read-back identical). The DM-1701 had been verified the day
+  before over the `dmrconf` path, which both STM32 entries still carry a
+  block for (**2026-11-30**, `eam_dm1701_01`, 278 channels / 30 zones,
+  read-back decoded equal to the intended image); that run added `--port`
+  -> `--device` plumbing to the dmrconf backend (macOS lists `cu.*` and
+  `tty.*` as two devices and qdmr refuses to choose), a CLI
+  `--init-codeplug` flag, and a read-back retry because the radio reboots
+  off USB on dmrconf's closing command. The RT3S entry remains unbadged:
+  `eam_rt3s_01` runs OpenGD77, and nothing has been written to an RT3S on
+  this firmware.
 - Analog radios (UV-5R Mini, Ailunce HA2, Retevis C64, Baofeng BF-888S, Baofeng
-  W31E, Yaesu FT-270R / FT-277R / FT-2800M): CHIRP CSV export (FM only), either imported in
-  the CHIRP GUI or written headlessly by the `chirp-writer` backend described
-  below.
+  W31E, Yaesu FT-270R / FT-277R / FT-2800M): CHIRP CSV export (FM, with NFM
+  as its narrow bandwidth, and receive-only AM), either imported in the CHIRP
+  GUI or written headlessly by the `chirp-writer` backend described below.
   The HA2 has capabilities
   (1024 channels / 16 zones, AM airband RX) but no HA2-specific exporter yet;
   it uses the generic CHIRP path. The C64 (64 channels, 136-174 / 400-480 MHz,
@@ -301,7 +336,11 @@ Working today:
   driver is an `ExperimentalRadio` whose own prompt tells the operator to
   keep an OEM backup, and anything codeplugger emits for it inherits that
   warning. Neither has been read or written here. The FT-270R also has its
-  `yaesu_ft270_mars` twin now, on the same reasoning as the FT-277R.
+  `yaesu_ft270_mars` twin now, on the same reasoning as the FT-277R, and so
+  does the VX-6R: `yaesu_vx6r_mars` is identical to `yaesu_vx6r` except for
+  the band table, where 137-174 and 420-470 MHz become transmit bands. That
+  span is published, not measured, and the mod widens the PA without
+  conferring type acceptance for any service it now reaches.
 - Headless analog writes: a gated `chirp-writer` backend
   (`backends/chirp.py`) mirroring the `dmrconf` / `p64tool` safety pattern —
   explicit confirmation, a mandatory pre-write backup that doubles as the
@@ -382,7 +421,7 @@ Working today:
 
 ## Now: publish community codeplugs, get off fork pins, finish analog acceptance
 
-Every stage of the pipeline works and four write backends exist, but the
+Every stage of the pipeline works and five write backends exist, but the
 only operator who has ever run it is the maintainer, on the bench. The
 priority now is getting the output into other people's hands with nothing
 to install, and making the ecosystem the project depends on outlast a
@@ -390,7 +429,8 @@ single maintainer's forks:
 
 1. **Run `codeplugger program` against a physical radio, once per
    backend.** The README leads with this command, and it wires the same
-   four backends the bench work verified, but until 2026-10-16 the wiring
+   backends the bench work verified (five, now that `radiofoundry-cps`
+   exists), but until 2026-10-16 the wiring
    itself (port handling, backup and read-back paths, the operation log it
    opens) had only been exercised against stubbed subprocesses; every
    hardware result recorded above was produced by the backend or helper
@@ -400,9 +440,22 @@ single maintainer's forks:
    backup matching what the previous run left. The first attempts failed
    at the read-back gate with the write already on the radio, which is
    exactly the class of bug this item exists to find (see item 4).
-   Remaining: `dmrconf` on a DM-32 or DM-1701, `p64tool` on the P4,
-   `benlink` once item 4 has a radio -- each one write with a clean
-   read-back diff and the operation-log entry it produced.
+   **`dmrconf` done 2026-11-30 on the DM-1701 running RadioFoundry**: a
+   278-channel, 30-zone write through `codeplugger program --port ...
+   --confirm`, read back and decoded equal to an offline encode of the
+   sent YAML apart from one contact field the firmware documents reading
+   differently. It found its own wiring gaps, as the BF-1909 run did:
+   `--port` never reached dmrconf, there was no way to pass
+   `--init-codeplug`, and the read-back was not retried across the radio's
+   reboot. That was an open-firmware radio; no OEM DM-32 or DM-1701 has
+   been written through this command yet. **`radiofoundry-cps` was
+   written and verified on hardware 2026-12-01** on the DM-32UV and the
+   DM-1701 (see Current state). What that record lacks is the thing this
+   item asks for, the `codeplugger program` run and the operation-log
+   entry it produced, so it stays open until one is logged. Remaining:
+   that, `p64tool` on the P4, and `benlink` once item 4 has a radio --
+   each one write with a clean read-back and the operation-log entry it
+   produced.
 2. **Serve prebuilt community codeplugs from the site.** **Landed
    2026-09-21 for the DM-32; every shared profile with a source-buildable
    export is published as of 2026-10-14.** The Pages workflow checks out
@@ -602,6 +655,14 @@ Known gaps not tracked by an item above:
 - Several real capabilities (call-sign database size, APRS positioning
   systems, encryption key slots, SSB receive on the UV-K5) have no schema
   field and live only in `notes`. Fine until a check needs one.
+- The `radiofoundry-cps` backend runs whatever RadioFoundry checkout it is
+  pointed at. Nothing pins or checks the revision, and both hardware runs
+  were against one (`62db1bae`). It imports `codeplug_port.py` rather than
+  copying it, so upstream changes arrive unreviewed, and it carries two
+  workarounds for behaviour at that revision: the group-list cleanup is
+  switched off because it drops every list from qdmr 0.15.1's export, and
+  serial faults are retried around a write loop that does not catch them
+  itself.
 
 ## Later
 
@@ -629,8 +690,8 @@ Until the explicit-ID workflow is proven end to end on more radios:
   they arrive first as `extensions.qdmr` passthrough once the upstream
   qdmr work in the Now section lands
 - Scan-list priority channels
-- Radios outside the qdmr / CHIRP / p64tool / benlink backends already in
-  the tree
+- Radios outside the qdmr / CHIRP / p64tool / benlink / RadioFoundry CPS
+  backends already in the tree
 
 ## Non-goals
 

@@ -406,7 +406,7 @@
           </article>
           <article>
             <h3>Escritura directa</h3>
-            <p>Las escrituras requieren confirmación explícita y comprobaciones de seguridad propias de cada backend. La copia de seguridad y la relectura varían según el backend; las operaciones pueden registrarse. Backends: <code>dmrconf</code>, <code>p64tool</code>, <code>chirp-writer</code> y <code>benlink</code> por Bluetooth.</p>
+            <p>Las escrituras requieren confirmación explícita y comprobaciones de seguridad propias de cada backend. La copia de seguridad y la relectura varían según el backend; las operaciones pueden registrarse. Backends: <code>dmrconf</code>, <code>radiofoundry-cps</code>, <code>p64tool</code>, <code>chirp-writer</code> y <code>benlink</code> por Bluetooth.</p>
           </article>
         </div>
         <div class="planned">
@@ -478,7 +478,7 @@ flowchart LR
   prof["&#128100; perfiles"] --> cp
   cp -- "exportar: CHIRP CSV &middot; qdmr YAML &middot; P4 TOML &middot; plan benlink" --> files(["archivos de radio"])
   files --> radios(["&#128251; radios"])
-  cp -- "escribir: dmrconf &middot; p64tool &middot; chirp-writer &middot; benlink" --> radios
+  cp -- "escribir: dmrconf &middot; radiofoundry-cps &middot; p64tool &middot; chirp-writer &middot; benlink" --> radios
   click rf "https://chicago-offline.github.io/rf-survey/" _blank
   click ssrf "https://chicago-offline.github.io/ssrf-lite/" _blank
   click cp "https://chicago-offline.github.io/codeplugger/" _blank
@@ -510,7 +510,7 @@ flowchart LR
           </a>
           <a class="card" href="https://dm3mat.darc.de/qdmr/" target="_blank" rel="noopener">
             <h3>qdmr / dmrconf</h3>
-            <p>Programación DMR de código abierto. codeplugger emite su YAML extensible y maneja <code>dmrconf</code> para la DM-32.</p>
+            <p>Programación DMR de código abierto. codeplugger emite su YAML extensible y maneja <code>dmrconf</code> para la DM-32, la DM-1701 y las radios con OpenGD77.</p>
           </a>
           <a class="card" href="https://chirpmyradio.com/" target="_blank" rel="noopener">
             <h3>CHIRP</h3>

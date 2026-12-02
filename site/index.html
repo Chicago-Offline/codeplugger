@@ -403,7 +403,7 @@
           </article>
           <article>
             <h3>Headless write</h3>
-            <p>Writes require explicit confirmation and backend-specific safety checks. Backup and read-back support vary; operations can be logged. Backends: <code>dmrconf</code>, <code>p64tool</code>, <code>chirp-writer</code>, and Bluetooth <code>benlink</code>.</p>
+            <p>Writes require explicit confirmation and backend-specific safety checks. Backup and read-back support vary; operations can be logged. Backends: <code>dmrconf</code>, <code>radiofoundry-cps</code>, <code>p64tool</code>, <code>chirp-writer</code>, and Bluetooth <code>benlink</code>.</p>
           </article>
         </div>
         <div class="planned">
@@ -475,7 +475,7 @@ flowchart LR
   prof["&#128100; profiles"] --> cp
   cp -- "export: CHIRP CSV &middot; qdmr YAML &middot; P4 TOML &middot; benlink plan" --> files(["radio files"])
   files --> radios(["&#128251; radios"])
-  cp -- "write: dmrconf &middot; p64tool &middot; chirp-writer &middot; benlink" --> radios
+  cp -- "write: dmrconf &middot; radiofoundry-cps &middot; p64tool &middot; chirp-writer &middot; benlink" --> radios
   click rf "https://chicago-offline.github.io/rf-survey/" _blank
   click ssrf "https://chicago-offline.github.io/ssrf-lite/" _blank
   click cp "https://chicago-offline.github.io/codeplugger/" _blank
@@ -507,7 +507,7 @@ flowchart LR
           </a>
           <a class="card" href="https://dm3mat.darc.de/qdmr/" target="_blank" rel="noopener">
             <h3>qdmr / dmrconf</h3>
-            <p>Open source DMR programming. codeplugger emits its extensible YAML and drives <code>dmrconf</code> for the DM-32.</p>
+            <p>Open source DMR programming. codeplugger emits its extensible YAML and drives <code>dmrconf</code> for the DM-32, the DM-1701 and OpenGD77 radios.</p>
           </a>
           <a class="card" href="https://chirpmyradio.com/" target="_blank" rel="noopener">
             <h3>CHIRP</h3>

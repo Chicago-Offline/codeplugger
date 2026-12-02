@@ -7,10 +7,11 @@ configuration. It aims to be a general-purpose codeplug compiler: SSRF data
 plus a profile compiles deterministically into a validated, radio-neutral
 codeplug, and vendor CPS tools are replaceable export or programming
 backends rather than the workflow. It targets analog radios CHIRP supports,
-DMR radios qdmr supports (Baofeng DM-32, DM-1701, OpenGD77), the Retevis
-MateTalk P4, and Benshi Bluetooth radios; `codeplugger radios` lists the
-current set, and the [project site](https://codeplugger.chicagooffline.com/)
-shows which of them have been programmed on hardware.
+DMR radios qdmr supports (Baofeng DM-32, DM-1701, OpenGD77), radios running
+RadioFoundry firmware, the Retevis MateTalk P4, and Benshi Bluetooth radios;
+`codeplugger radios` lists the current set, and the
+[project site](https://codeplugger.chicagooffline.com/) shows which of them
+have been programmed on hardware.
 
 Intent, guiding principles, current state, and the roadmap live in
 [docs/plan.md](docs/plan.md). The site source is in `site/`.
@@ -110,7 +111,7 @@ flowchart LR
     registry["Instance registry<br/>fleet radios, optional"]
     resolve["codeplugger<br/>Resolve and validate against radio capabilities"]
     resolved["Resolved codeplug<br/>radio-neutral, deterministic"]
-    backend["Programming backend<br/>gated write: dmrconf, p64tool, chirp-writer, benlink"]
+    backend["Programming backend<br/>gated write: dmrconf, radiofoundry-cps, p64tool, chirp-writer, benlink"]
     exporter["Exporter<br/>CHIRP CSV / qdmr YAML / P4 TOML / benlink plan"]
     cps["CPS tool<br/>CHIRP / vendor CPS"]
     artifacts["Artifacts<br/>HTML reference + operation log"]
@@ -130,12 +131,15 @@ The diagram source is also available in [docs/workflow.mmd](docs/workflow.mmd).
 
 ## Documentation
 
-- [docs/profiles.md](docs/profiles.md): the profile format, inheritance,
-  SSRF roots and overlays, exporter extensions (CHIRP scan skip, qdmr
-  settings and DMR APRS), and the instance registry.
+- [docs/profiles.md](docs/profiles.md): the profile format, per-assignment
+  settings (receive-only channels, contacts, timeslots), RX groups and scan
+  lists, inheritance, SSRF roots and overlays, exporter extensions (CHIRP
+  scan skip, qdmr settings and DMR APRS), and the instance registry with
+  multiple DMR IDs.
 - [docs/backends.md](docs/backends.md): each exporter and programming
   backend, with the write gates it enforces: CHIRP CSV and `chirp-writer`,
-  qdmr YAML and `dmrconf`, P4 TOML and `p64tool`, benlink.
+  qdmr YAML and `dmrconf`, qdmr YAML and `radiofoundry-cps` for RadioFoundry
+  firmware, P4 TOML and `p64tool`, benlink.
 - [docs/operations.md](docs/operations.md): HTML reference artifacts,
   operation logs, and the registry-driven fleet dry run.
 - [docs/architecture.md](docs/architecture.md): which repository owns which
@@ -148,7 +152,7 @@ The diagram source is also available in [docs/workflow.mmd](docs/workflow.mmd).
 ## Status
 
 Profile resolution and validation, use-case fitting, the fleet dry run, the
-four exporters and their gated write backends, and HTML/operation-log
+four exporters, the five gated write backends, and HTML/operation-log
 artifacts are working today. Which radios have had a codeplugger-generated
 codeplug written to them and read back is recorded per radio on the
 [project site](https://codeplugger.chicagooffline.com/); the benlink path has

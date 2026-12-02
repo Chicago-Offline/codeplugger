@@ -2,8 +2,9 @@
 
 A profile selects ordered SSRF assignments by stable ID and groups them into
 ordered zones for one target radio. This page covers the file format,
-inheritance, how SSRF data is located and layered, per-assignment exporter
-extensions, and the optional instance registry. Starter profiles live in
+per-assignment settings, RX groups and scan lists, inheritance, how SSRF data
+is located and layered, exporter extensions, and the optional instance
+registry. Starter profiles live in
 [../examples/](../examples/README.md).
 
 ## Profile format
@@ -31,15 +32,110 @@ but stable, such as `dm32_green_01` or `d01`. Profiles that omit it retain
 backward compatibility by using their profile `id` as the instance ID.
 
 Profiles contain selection and ordering policy, not RF facts or per-user DMR
-identities. Display-name or RF changes belong in an SSRF overlay. Version `0.1`
-intentionally excludes selectors, scan lists, contacts, button mappings, and
-exporter settings until the explicit-ID workflow is proven end to end.
+identities. Display-name or RF changes belong in an SSRF overlay, and DMR IDs
+belong in the instance registry. Version `0.1` selects assignments by explicit
+ID only: there are no selectors, and button mappings and display settings are
+not part of the schema. Settings one exporter understands go through
+[`extensions`](#exporter-extensions).
 
 An assignment may appear in more than one zone. A repeat is the same channel
 shown in another zone: it takes no new channel number and counts once against
 the radio's channel limit, but against each zone's per-zone limit. Every
 occurrence must ask for the same channel (identical per-assignment settings),
 and a repeat inside a single zone is rejected.
+
+## Per-assignment settings
+
+A bare string selects an assignment as SSRF describes it. The object form
+selects the same assignment and adjusts how it lands on this radio:
+
+```yaml
+zones:
+  - id: "ham"
+    name: "Ham"
+    assignments:
+      - "us_ham_vhf_call"
+      - id: "asgn_murs_4"
+        display_name: "MURS 4 Blue Dot"
+      - id: "asg_dmr_smpx_446500"
+        contact: "ct_dmr_simplex"
+        rx_group: "simplex"
+      - id: "asgn_gmrs_01"
+        tx_permitted: false
+```
+
+| Key | Meaning |
+|---|---|
+| `id` | The SSRF assignment ID. Required, along with at least one other key. |
+| `display_name` | Channel name on this radio only; the SSRF record is unchanged. |
+| `contact` | SSRF contact ID used as the DMR TX contact. Its `default_timeslot` places the channel on a slot. |
+| `rx_group` | ID of one of the profile's [`rx_groups`](#rx-groups-and-scan-lists). |
+| `scan_list` | ID of one of the profile's [`scan_lists`](#rx-groups-and-scan-lists). |
+| `timeslot` | DMR timeslot, `1` or `2`. Must be a slot the SSRF chain declares; overrides the contact's default. |
+| `dmr_id` | Key of one of the radio instance's [`dmr_ids`](#multiple-dmr-ids), overriding the zone and instance defaults. |
+| `tx_permitted` | Only `false` is accepted. Makes the channel [receive-only](#receive-only-channels) on this radio. |
+| `extensions` | Exporter-native settings; see [Exporter extensions](#exporter-extensions). |
+
+A zone may also carry `dmr_id`, which sets the default identity for every
+assignment in it.
+
+A `{next_channel: N}` entry in an assignment list is a spacer, not a channel:
+the next assignment takes channel number `N`. Numbers can only move forward,
+and the radio's channel limit applies to the highest number reached rather
+than to how many channels are filled. Only formats that store a channel number
+can keep the gap. CHIRP CSV does; the qdmr YAML, P4 TOML and benlink plan
+exporters reject a profile with spacers rather than silently renumber it.
+
+### Receive-only channels
+
+Transmit permission is derived from SSRF: an assignment is transmittable when
+it is a simplex or calling channel, or when the station it reaches listens on
+a frequency of its own, as a repeater does. A broadcast such as NOAA weather
+is not. A profile can take the permission away for one radio, and cannot grant
+it:
+
+```yaml
+      - id: "asgn_gmrs_01"
+        tx_permitted: false
+```
+
+Use it where the assignment is transmittable but this radio or its operator
+should only listen, such as GMRS channels on a radio that is not certified for
+that service. The channel is then exempt from the radio's transmit band check,
+so it validates on a radio that can receive the frequency but declares the
+band `rx_only`. `tx_permitted: true` is a validation error rather than a
+no-op, so a band-check failure cannot be cleared by asserting a permission.
+
+How firmly the radio enforces it depends on the export. qdmr YAML marks the
+channel `rxOnly`, P4 TOML marks it `rx_only`, and the benlink plan sets the
+radio's transmit-disable bit. CHIRP CSV has no transmit-inhibit field, so the
+channel is written as an ordinary simplex memory and nothing in the radio
+stops it keying up; there the setting records intent and satisfies validation,
+and that is all.
+
+## RX groups and scan lists
+
+Talkgroups are SSRF facts. Grouping them, and choosing which channels scan
+together, is profile policy:
+
+```yaml
+rx_groups:
+  - id: "simplex"
+    name: "Simplex"
+    contacts: ["ct_dmr_simplex"]
+scan_lists:
+  - id: "local"
+    name: "Local"
+    channels: ["us_ham_vhf_call", "asg_dmr_smpx_446500"]
+```
+
+An RX group's `contacts` are SSRF contact IDs and must be group calls. A scan
+list's `channels` are assignment IDs that are also selected in a zone. A
+channel is given the RX group and the scan list it uses through its
+assignment's `rx_group` and `scan_list` keys. Both kinds of list are checked
+against the radio's limits, and a radio that declares `max_scan_lists: 0` (the
+OpenGD77 and RadioFoundry entries, which scan by zone) rejects a profile that
+carries any. Scan lists are membership only; there are no priority channels.
 
 ## Inheritance
 
@@ -124,9 +220,10 @@ uv run codeplugger-profile path/to/profile.yml \
 
 The normalized model contains ordered channels and zones, radio-facing RX/TX
 frequencies, mode, service, analog tones, overlay-resolved notes, and explicit
-TX permission. It intentionally excludes scan lists, contacts, DMR identities,
-button settings, and NeonPlug fields; exporters translate this stable model
-without participating in input resolution.
+TX permission, plus the contacts, RX groups and scan lists the profile uses
+and the DMR ID each channel transmits under. It intentionally excludes button
+settings and anything specific to one file format; exporters translate this
+stable model without participating in input resolution.
 
 ## Exporter extensions
 
@@ -240,3 +337,28 @@ than rebound.
 If no registry is provided, behavior stays backward compatible with existing
 profile-only workflows. The registry is also what drives the fleet dry run;
 see [operations.md](operations.md).
+
+### Multiple DMR IDs
+
+A radio's DMR ID lives in the registry, never in a profile. An instance with
+one identity sets `dmr_id`. An instance with several, such as a licensed
+amateur ID and an unregistered ID for a family simplex net, lists them under
+`dmr_ids` and names the default:
+
+```yaml
+instances:
+  dm32_green_01:
+    radio: baofeng_dm32
+    dmr_ids:
+      - {key: ham, id: 1234567, name: "K9ABC"}
+      - {key: family, id: 7654321, name: "Family 1"}
+    default_dmr_id: ham
+```
+
+A zone or an assignment picks one by `key` with `dmr_id`. The order of
+precedence is assignment, then zone, then `default_dmr_id`, then the
+instance's single `dmr_id`. An unknown key is an error, and a DMR channel that
+ends up with no identity at all is a warning. The qdmr and P4 exporters emit
+one radio ID per identity actually used, and the qdmr exporter adds every
+identity in the registry as a private-call contact, so a transmission under a
+secondary ID shows a name on the fleet's other radios.
