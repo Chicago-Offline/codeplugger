@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.11'",
@@ -95,7 +95,7 @@ requires-dist = [
     { name = "benlink", marker = "extra == 'benlink'", git = "https://github.com/emuehlstein/benlink.git?rev=n76-support" },
     { name = "jsonschema", specifier = ">=4.20" },
     { name = "pyyaml", specifier = ">=6.0.1" },
-    { name = "ssrf-lite", git = "https://github.com/Chicago-Offline/ssrf-lite.git?rev=679d41bf5d4e2dd12e030a2844000b3398f0a2c2" },
+    { name = "ssrf-lite", git = "https://github.com/Chicago-Offline/ssrf-lite.git?rev=43390d6e5df6b6dfb1302091c9fddc945123835d" },
     { name = "tomlkit", specifier = ">=0.13" },
 ]
 provides-extras = ["benlink"]
@@ -794,7 +794,7 @@ wheels = [
 [[package]]
 name = "ssrf-lite"
 version = "0.10.1"
-source = { git = "https://github.com/Chicago-Offline/ssrf-lite.git?rev=679d41bf5d4e2dd12e030a2844000b3398f0a2c2#679d41bf5d4e2dd12e030a2844000b3398f0a2c2" }
+source = { git = "https://github.com/Chicago-Offline/ssrf-lite.git?rev=43390d6e5df6b6dfb1302091c9fddc945123835d#43390d6e5df6b6dfb1302091c9fddc945123835d" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
