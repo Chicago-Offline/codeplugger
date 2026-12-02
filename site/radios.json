@@ -178,7 +178,7 @@
       "oem_cps": false,
       "headless": {
         "supported": true,
-        "backend": "dmrconf"
+        "backend": "radiofoundry-cps"
       }
     },
     {
@@ -190,7 +190,7 @@
       "oem_cps": false,
       "headless": {
         "supported": true,
-        "backend": "dmrconf",
+        "backend": "radiofoundry-cps",
         "hw": true
       }
     },
@@ -202,8 +202,9 @@
       "p64_toml": false,
       "oem_cps": false,
       "headless": {
-        "supported": false,
-        "note": "no USB; write the YAML with RadioFoundry's dm32_migrate.py"
+        "supported": true,
+        "backend": "radiofoundry-cps",
+        "hw": true
       }
     },
     {

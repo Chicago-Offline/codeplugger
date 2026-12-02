@@ -73,14 +73,19 @@ def hw_badge(lang: str = "en") -> str:
 
 HW_BADGE = hw_badge("en")
 
-# Backends that a capabilities block implies. If a radio declares one of these
-# blocks it is the backend, and site/radios.json is not allowed to disagree.
-BLOCK_BACKENDS = {
-    "chirp": "chirp-writer",
-    "benlink": "benlink",
-    "dmrconf": "dmrconf",
-    "p64tool": "p64tool",
-}
+# Every backend codeplugger can name. Used only to tell "site/radios.json
+# invented a backend" apart from "site/radios.json wrote a free-text note":
+# which backend a given radio actually gets is answered by the resolver in
+# codeplugger.catalog, never by a list kept here. See derive_backend().
+KNOWN_BACKENDS = frozenset(
+    {
+        "chirp-writer",
+        "benlink",
+        "dmrconf",
+        "p64tool",
+        "radiofoundry-cps",
+    }
+)
 
 ARTIFACT_COLUMNS = ("chirp_csv", "qdmr_yaml", "p64_toml", "oem_cps")
 
@@ -187,18 +192,25 @@ def derive_modes(cap: dict) -> str:
 
 
 def derive_backend(cap: dict, declared: str | None) -> str | None:
-    """Resolve the headless-write backend, cross-checking capabilities."""
-    implied = [
-        backend for block, backend in BLOCK_BACKENDS.items() if block in cap
-    ]
-    if len(implied) > 1:
-        raise GenError(
-            f"{cap['id']}: declares multiple write blocks {implied}; the table "
-            "has one Headless write column"
-        )
+    """Resolve the headless-write backend, cross-checking capabilities.
 
-    if implied:
-        backend = implied[0]
+    The backend is not re-derived here. It is whatever "codeplugger program"
+    would actually reach for, asked straight from the resolver, so the
+    published table cannot drift away from the tool it documents.
+
+    It used to be re-derived, from a block-to-backend map kept in this file,
+    and it drifted exactly as you would expect: the radiofoundry_cps block
+    landed in capabilities.json without landing here, so the site went on
+    crediting the DM-1701 and RT3S RadioFoundry rows to dmrconf after the
+    resolver had already moved them to radiofoundry-cps, and the DM-32UV row,
+    whose only write block is radiofoundry_cps, was published as a radio
+    codeplugger refuses to program. A write block this file has never heard
+    of is now a silent no-op instead of a confident wrong answer.
+    """
+    from codeplugger.catalog import programming_path
+
+    backend = programming_path(cap).backend
+    if backend is not None:
         if declared is not None and declared != backend:
             raise GenError(
                 f"{cap['id']}: site/radios.json says backend {declared!r} but "
@@ -206,7 +218,7 @@ def derive_backend(cap: dict, declared: str | None) -> str | None:
             )
         return backend
 
-    if declared in BLOCK_BACKENDS.values():
+    if declared in KNOWN_BACKENDS:
         raise GenError(
             f"{cap['id']}: site/radios.json claims backend {declared!r} but "
             "capabilities.json has no matching block"

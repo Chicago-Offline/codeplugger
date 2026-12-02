@@ -98,6 +98,68 @@ def test_backend_without_capabilities_block_is_an_error():
         gen.derive_backend(cap, "chirp-writer")
 
 
+def test_a_radiofoundry_block_is_a_programmable_radio():
+    """The DM-32UV RadioFoundry row was published as unprogrammable.
+
+    Its only write block is radiofoundry_cps, which the table generator knew
+    nothing about, so the row told readers codeplugger could not write the
+    radio while codeplugger was in fact writing it.
+    """
+    cap = {
+        "id": "test",
+        "name": "Test",
+        "modes": ["DMR"],
+        "radiofoundry_cps": {"dmrconf_radio_key": "openuv380"},
+    }
+    assert gen.derive_backend(cap, None) == "radiofoundry-cps"
+
+
+def test_radiofoundry_cps_outranks_dmrconf():
+    """Precedence has to match codeplugger.catalog, not a local guess.
+
+    The DM-1701 and RT3S RadioFoundry entries carry both blocks. The resolver
+    picks radiofoundry-cps, so the table has to say radiofoundry-cps.
+    """
+    cap = {
+        "id": "test",
+        "name": "Test",
+        "modes": ["DMR"],
+        "dmrconf": {"radio_key": "openuv380"},
+        "radiofoundry_cps": {"dmrconf_radio_key": "openuv380"},
+    }
+    assert gen.derive_backend(cap, None) == "radiofoundry-cps"
+
+
+def test_no_writable_radio_is_published_as_unsupported():
+    """The exact shape of the DM-32UV bug, guarded for every shipped radio.
+
+    A row is allowed to omit the backend name, and most do. What it is not
+    allowed to do is say "supported": false about a radio the resolver has a
+    backend for. That is what the site said for a month.
+    """
+    from codeplugger.catalog import programming_path
+
+    rows = {r["id"]: r for r in gen.load_rows()}
+    for radio_id, cap in gen.load_capabilities().items():
+        backend = programming_path(cap).backend
+        if backend is None:
+            continue
+        headless = rows[radio_id].get("headless", {})
+        assert headless.get("supported") is True, f"{radio_id} writes via {backend}"
+
+
+def test_declared_backends_match_the_resolver():
+    """Where a row does name a backend, it has to be the real one."""
+    from codeplugger.catalog import programming_path
+
+    rows = {r["id"]: r for r in gen.load_rows()}
+    for radio_id, cap in gen.load_capabilities().items():
+        declared = rows[radio_id].get("headless", {}).get("backend")
+        if declared is None:
+            continue
+        assert declared == programming_path(cap).backend, radio_id
+
+
 AIRBAND = {"name": "Airband", "min_mhz": 108.0, "max_mhz": 136.0, "rx_only": True}
 
 
