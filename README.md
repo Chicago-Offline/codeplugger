@@ -197,8 +197,9 @@ artifacts are working today. Which radios have had a codeplugger-generated
 codeplug written to them and read back is recorded per radio on the
 [project site](https://codeplugger.chicagooffline.com/); the benlink path has
 not yet been accepted against a physical radio. RadioFoundry firmware builds
-reproducibly from a pinned commit with `codeplugger firmware build`;
-`codeplugger firmware install` has not yet flashed a physical radio. Prebuilt
+reproducibly from a pinned commit with `codeplugger firmware build`, and
+`codeplugger firmware install` has flashed one RT3S; the DM-32UV and DM-1701
+have not been flashed that way yet. Prebuilt
 community codeplugs
 are published at
 [codeplugger.chicagooffline.com/codeplugs/](https://codeplugger.chicagooffline.com/codeplugs/)
