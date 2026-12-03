@@ -49,6 +49,7 @@ import tomlkit
 
 from ..artifacts import ArtifactStore
 from .radiofoundry import (
+    READ_ATTEMPTS,
     VERIFIED_REVISIONS,
     RadioFoundryCps,
     RadioFoundryError,
@@ -780,7 +781,28 @@ class FirmwareInstaller:
                 "install that stopped part-way"
             )
 
-        reported = self._cps().info(target).get("git", "").strip()
+        # rfoundry has already waited for the restart, but the CPS link is not
+        # always awake when the debug link is, so this read gets the same
+        # patience as a read-back after a codeplug write.
+        try:
+            reported = (
+                self._cps().info(target, attempts=READ_ATTEMPTS).get("git", "").strip()
+            )
+        except RadioFoundryError as exc:
+            self._record(
+                "firmware-install",
+                "failure",
+                flash,
+                artifacts,
+                f"sent {image.commit[:8]}, radio did not answer afterwards",
+            )
+            raise RadioFoundryError(
+                f"rfoundry finished flashing {image.commit[:8]}, but the radio "
+                "did not answer the identity read afterwards, so the install "
+                "is not confirmed. Power-cycle the radio and run this command "
+                "again without --confirm: rfoundry's first lines show the "
+                f"commit the radio is running. ({str(exc).strip().splitlines()[-1]})"
+            ) from exc
         if not reported or not image.commit.startswith(reported.lower()):
             self._record(
                 "firmware-install",

@@ -285,6 +285,18 @@ Both ran RadioFoundry at git `62db1bae`. The RT3S entry has not been written
 on this firmware. The DM-32's progress bar is not evidence either way: it sat
 at 5% long after a read had finished on disk.
 
+The firmware gate (4) has been evaluated on one real identity read and not
+yet through a full `program --confirm`: on 2026-12-02 an RT3S reported
+`git=acd7cd69`, `build=20261202172407`, and the check refused it as
+unverified, which is the right answer for a radio running a newer commit
+than the list holds.
+
+When the port cannot be opened at all (`Resource busy`), another program has
+it. On the bench Mac that was `gpsd`, started by a LaunchDaemon configured
+for the device name the radio happened to get; it runs as another user, so
+`lsof` does not show it without `sudo`. The RT3S then answered nothing over
+CPS or the debug link until it was reset and recabled.
+
 When a cabled radio answers nothing, `tools/dm32_cps_probe.py PORT` separates
 the two directions of the link. It sends commands that change the radio's
 display, so the screen shows whether host-to-radio works without needing a
@@ -428,8 +440,10 @@ checkout. It knows each board's bootloader route, keeps the radio's codec or
 writes it from `--stock`, and erases only the sectors it needs. The
 interpreter that runs it (the checkout's `.venv/bin/python` when there is
 one) needs rfoundry's own dependencies: `pyusb`, `libusb-package`,
-`pyserial` and `certifi`. Without `--image`, the build of the newest
-verified revision under `--artifact-root` is used.
+`pyserial` and `certifi`. Where neither environment has them, `uv run --with
+pyserial --with pyusb --with libusb-package --with certifi codeplugger
+firmware install ...` supplies them for one run. Without `--image`, the
+build of the newest verified revision under `--artifact-root` is used.
 
 The gates, in order:
 
@@ -458,13 +472,17 @@ marks an install as made through codeplugger, since the report has no field
 for the calling tool. Setting `REPORTING=0` in the environment turns the
 report off.
 
-**Not hardware-verified.** No radio has been flashed through `firmware
-install`. On 2026-12-02 the plan step ran against the real `rfoundry` with no
-radio attached: it verified the DM-32UV image against its manifest and then
-refused to plan without a stock file, and the command stopped with nothing
-written. Gates 5 and 6 have only run against stand-ins in the test suite, so
-the first real install should be watched, with the stock firmware file at
-hand.
+**The flash is not hardware-verified.** No radio has been flashed through
+`firmware install`. Gates 1 to 4 ran against an RT3S on 2026-12-02: rfoundry
+found it over the debug link running `acd7cd69` with codec
+`mduv380-1926-s11`, read the codec back and chose to keep it, and planned to
+erase and write sectors 3 to 9 while leaving codec sectors 10 and 11 and the
+bootloader alone. Nothing was written to the radio. That dry run does save a
+copy of the radio's codec on the computer, in rfoundry's settings folder.
+Gates 5 and 6 have only run against stand-ins in the test suite, and against
+rfoundry's simulated DM-1701 for the flash itself, so the first real install
+should be watched, with the stock firmware file at hand. On that RT3S the
+install would be a downgrade to `62db1bae`.
 
 ## P4 TOML and `p64tool`
 

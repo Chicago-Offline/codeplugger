@@ -232,10 +232,12 @@ Working today:
   in the lock files), each byte-identical across repeated builds from fresh
   clones on an Apple silicon Mac under amd64 emulation. Upstream has no
   published release to compare with, so that is repeatability, not equality
-  with an upstream artifact. **The install path is not hardware-verified**:
-  its plan step has run against the real `rfoundry` with no radio attached,
-  and the flash and the read-back of the radio's commit only against
-  stand-ins in tests.
+  with an upstream artifact. **The flash is not hardware-verified.** On
+  2026-12-02 an RT3S running `acd7cd69` was read over CPS and refused by the
+  firmware check, and `firmware install` without `--confirm` ran against it
+  through rfoundry's plan (keep the codec, rewrite sectors 3 to 9) with
+  nothing written. The flash and the read-back of the radio's commit have
+  only run against stand-ins in tests and rfoundry's simulated DM-1701.
 - Analog radios (UV-5R Mini, Ailunce HA2, Retevis C64, Baofeng BF-888S, Baofeng
   W31E, Yaesu FT-270R / FT-277R / FT-2800M): CHIRP CSV export (FM, with NFM
   as its narrow bandwidth, and receive-only AM), either imported in the CHIRP
@@ -726,9 +728,9 @@ Known gaps not tracked by an item above:
   retried around a write loop that does not catch them itself.
 - `codeplugger firmware install` has never flashed a radio. Until one
   install has been watched end to end on each board, the firmware gate in
-  `program` is the part of the firmware work that is proven, and it was
-  proven only against the `info` output format, not on a bench: the next
-  `program --confirm` on a RadioFoundry radio is its first hardware run. Two
+  `program` is the part of the firmware work that is proven, and only as far
+  as one real identity read (an RT3S at `acd7cd69`, correctly refused): no
+  `program --confirm` has run through it on a RadioFoundry radio yet. Two
   limits on what the lock pins: the C-SKY toolchain image is pinned upstream
   by tag, not digest, so a re-pushed tag surfaces as a lock mismatch rather
   than being prevented, and the AMBE codec is outside the build entirely.
