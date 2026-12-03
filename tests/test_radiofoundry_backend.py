@@ -16,6 +16,7 @@ from codeplugger.backends.radiofoundry import (
     RadioFoundryError,
     RadioFoundryTarget,
     checkout_revision,
+    firmware_verified,
     radiofoundry_root,
 )
 
@@ -426,6 +427,77 @@ def test_the_operation_log_names_the_revision_a_write_ran_at(
     assert "(verified)" in verified["detail"]
     assert allowed["status"] == "success"
     assert "ffffffff" in allowed["detail"] and "unverified" in allowed["detail"]
+
+
+# -- radio firmware -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reported", "verified"),
+    [
+        (VERIFIED_REVISIONS[0][:8], True),
+        (VERIFIED_REVISIONS[0], True),
+        # A build from a modified tree is not the commit it was started from.
+        (VERIFIED_REVISIONS[0][:8] + "-dirty", False),
+        # Too short to name one commit rather than a family of them.
+        (VERIFIED_REVISIONS[0][:4], False),
+        ("unknown", False),
+        ("", False),
+    ],
+)
+def test_only_a_clean_verified_commit_counts_as_verified_firmware(
+    reported: str, verified: bool
+) -> None:
+    assert firmware_verified(reported) is verified
+
+
+def test_write_stops_at_unverified_radio_firmware_before_the_backup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The backup is a read of regions the firmware defines, so it waits too."""
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "codeplugger.backends.radiofoundry.subprocess.run",
+        _fake_run(calls, {"info": INFO + "git=deadbeef\nbuild=20261201120000\n"}),
+    )
+    _at(monkeypatch, CheckoutRevision(commit=VERIFIED_REVISIONS[0]))
+    store = ArtifactStore(tmp_path, "baofeng_dm1701_radiofoundry", "bench")
+
+    with pytest.raises(RadioFoundryError, match="deadbeef.*--allow-unverified-firmware"):
+        RadioFoundryCps(root=_checkout(tmp_path), artifact_store=store).write(
+            Path("codeplug.yaml"),
+            target=_target(),
+            backup=tmp_path / "b.bin",
+            read_back=tmp_path / "r.bin",
+            confirm=True,
+        )
+
+    assert calls and all(command[-1] == "info" for command in calls)
+    record = json.loads(store.log_path.read_text().splitlines()[-1])
+    assert (record["operation"], record["status"]) == ("firmware", "failure")
+    assert "deadbeef, built 20261201120000" in record["detail"]
+
+
+def test_the_operation_log_names_the_firmware_a_write_went_to(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path, "baofeng_dm1701_radiofoundry", "bench")
+    root = _checkout(tmp_path)
+    short = VERIFIED_REVISIONS[0][:8]
+
+    RadioFoundryCps(root=root, artifact_store=store).check_firmware(
+        {"git": short, "build": "20261130184236"}
+    )
+    RadioFoundryCps(
+        root=root, artifact_store=store, allow_unverified_firmware=True
+    ).check_firmware({"git": "deadbeef"})
+
+    verified, allowed = (
+        json.loads(line) for line in store.log_path.read_text().splitlines()
+    )
+    assert verified["status"] == "success"
+    assert verified["detail"] == f"{short}, built 20261130184236 (verified)"
+    assert allowed["status"] == "success"
+    assert "deadbeef" in allowed["detail"] and "unverified" in allowed["detail"]
 
 
 # -- checkout discovery ---------------------------------------------------

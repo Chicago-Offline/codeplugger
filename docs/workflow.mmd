@@ -9,6 +9,9 @@ flowchart LR
     exporter["Exporter<br/>CHIRP CSV / qdmr YAML / P4 TOML / benlink plan"]
     cps["CPS tool<br/>CHIRP / vendor CPS"]
     artifacts["Artifacts<br/>HTML reference + operation log"]
+    rfoundry["RadioFoundry checkout<br/>one verified commit"]
+    fwbuild["firmware build<br/>pinned toolchain container, image checked against firmware.lock.json"]
+    fwinstall["firmware install<br/>gated flash through rfoundry"]
     radio["Radio"]
 
     public --> resolve
@@ -19,3 +22,5 @@ flowchart LR
     resolved --> backend --> radio
     resolved --> exporter --> cps --> radio
     resolved --> artifacts
+    rfoundry --> fwbuild --> fwinstall --> radio
+    radio -. "reports its firmware commit" .-> backend

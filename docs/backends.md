@@ -193,6 +193,15 @@ What it needs:
   passed. Reads are not gated. The list is `VERIFIED_REVISIONS` in
   `backends/radiofoundry.py`; add a commit only after a write through it has
   read back clean.
+- The radio running firmware at one of the same verified revisions. The
+  codeplug layout, the regions a write may touch and the wire offset are the
+  firmware's to define, so the list that pins the tools pins the firmware
+  too. The radio reports the commit it was built from in `cps_client info`;
+  a write to any other commit, to a build from a modified tree (`-dirty`), or
+  to a radio that reports none is refused before the backup is read, unless
+  `--allow-unverified-firmware` is passed.
+  [`codeplugger firmware`](#radiofoundry-firmware-firmware-build-and-firmware-install)
+  builds and installs a verified revision.
 - `dmrconf` on the path, or named with `--dmrconf`.
 - `--port` for a radio on a programming cable, which means every DM-32UV.
   Without it `cps_client` only finds a single USB `1FC9:0094` device, which is
@@ -239,18 +248,22 @@ The write gates, in order:
    skips the model check, because 6 is what the firmware sends for any board
    that declares no type of its own (the DM-32UV is one), so it identifies
    nothing.
-4. A full read of the configured regions into the backup, retried across the
+4. The firmware commit the radio reported in that same `info` must be a
+   verified revision, or the run must opt in. The commit and the build stamp
+   go to the operation log as a `firmware` entry either way, so the log names
+   the firmware a write went to as well as the tools that sent it.
+5. A full read of the configured regions into the backup, retried across the
    post-session reboot.
-5. The export is encoded and flattened into the image the CPS wire wants.
-6. The write. A serial fault mid-write is retried up to three times; a resumed
+6. The export is encoded and flattened into the image the CPS wire wants.
+7. The write. A serial fault mid-write is retried up to three times; a resumed
    attempt only re-sends sectors that still differ. A refusal from the radio
    is not retried.
-7. A read-back into the read-back path, with the same retry as the backup.
-8. `cps_client verify`, a byte-for-byte compare. If it disagrees, the
+8. A read-back into the read-back path, with the same retry as the backup.
+9. `cps_client verify`, a byte-for-byte compare. If it disagrees, the
    read-back is decoded with `dmrconf` and compared against the codeplug that
    was sent, and only a mismatch there fails the write.
 
-The fallback in step 8 exists because a byte compare flags good writes. On a
+The fallback in step 9 exists because a byte compare flags good writes. On a
 DM-1701 whose decoded read-back was identical to the YAML sent, the compare
 still reported 8,634 differing bytes: 26 in the VFO A scratch area, which the
 radio rewrites, and 8,608 of padding between image sections that is never
@@ -297,6 +310,161 @@ difference was contact `timeSlotOverride` reading `None` where qdmr encodes
 `TS1`; RadioFoundry's qdmr-yaml spec says that is how it reads a contact
 without an `openGD77` block. `codeplugger program` no longer takes this path
 for these radios, but the `dmrconf` backend can still be driven directly.
+
+## RadioFoundry firmware: `firmware build` and `firmware install`
+
+A codeplug is written into a layout the firmware defines, so a radio is only
+reproducible when its firmware is pinned as well. `codeplugger firmware`
+builds a RadioFoundry radio's firmware from one commit and flashes it, and
+`program` refuses a radio whose firmware is not a verified revision (gate 4
+above). Which commits count is `VERIFIED_REVISIONS`, the list that already
+pins the checkout, so one list covers both ends of the cable.
+
+A radio opts in by naming its RadioFoundry board in `capabilities.json`:
+
+```json
+"radiofoundry_firmware": {
+  "board": "dm32"
+}
+```
+
+`board` is the directory under `boards/` in a RadioFoundry checkout, built
+with the board's default options: `dm32`, `dm1701`, and `mduv380` for the
+RT3S. It is separate from `radiofoundry_cps.board` on purpose, because that
+field changes which regions a codeplug write protects.
+
+### Building
+
+```bash
+uv run codeplugger firmware build --radio baofeng_dm32_radiofoundry
+```
+
+No radio is involved. The build needs a container engine (`--docker`,
+default `docker`) and a RadioFoundry checkout with its submodules fetched,
+and does this:
+
+1. Clones the checkout at one commit into
+   `~/.cache/codeplugger/firmware/build/<commit>`, with the submodules cloned
+   from the checkout's own copies at the commits the superproject pins. The
+   default commit is the newest verified revision; `--commit` names another.
+   Nothing is compiled in the checkout itself, so uncommitted changes, a
+   moved HEAD and an old `build/` directory cannot reach the image. The clone
+   is replaced on every build.
+2. Reads the toolchain that commit pins in
+   `platform/<platform>/platform.toml` and runs `make BOARD=<board>` in a
+   `linux/amd64` container. The DM-32UV builds in the pinned C-SKY image,
+   which is a complete build environment. For the DM-1701 and RT3S upstream
+   pins the Arm toolchain by digest as an image holding only the compiler
+   tree, which its CI copies onto an Ubuntu runner; the build copies that
+   tree into the cache once and mounts it into the same C-SKY image, the one
+   runnable build environment upstream pins.
+3. Refuses an image that is not stamped with the clean commit. Upstream's
+   Makefile stamps a clean tree with the commit's time and a modified one
+   with the clock, so a `-dirty` stamp means the bytes depend on when it was
+   built.
+4. Packages the image with upstream's `tools/release.py` into
+   `.artifacts/<radio>/firmware/<commit>/`: the image, its manifest,
+   `SHA256SUMS` and `build.log`. The manifest carries the full commit, the
+   image's SHA-256 and the compiler's version line.
+5. Compares the image's SHA-256 with `radios/<radio>/firmware.lock.json`.
+
+| The lock for this commit | Result |
+|---|---|
+| Holds the same SHA-256 | The build reproduced. Exit 0. |
+| Has no entry | Exit 0 with a note; `--update-lock` records the image. |
+| Holds a different SHA-256 | Error, exit 1. `--update-lock` never replaces an entry. |
+
+The packaged version label is `codeplugger-<commit>`, as in
+`rfoundry-dm32-codeplugger-62db1bae.bin`. The label is in the manifest and
+the file names only, never in the image, so it does not change the hash.
+
+What is and is not pinned:
+
+- Pinned: the source commit and its submodules, the compiler, and the
+  resulting image. The Arm toolchain is pinned by digest. The C-SKY image is
+  pinned upstream by tag only, so the image ID that actually ran is written
+  to the operation log, and a changed compiler shows up as a lock mismatch.
+- Not pinned: the AMBE codec, which is never part of a build and comes from
+  the radio or from a stock firmware file at install time, and the radio's
+  calibration.
+- `--build-image` builds in another image. The result then only matches the
+  lock if the compiler produces the same bytes.
+
+**Reproduced 2026-12-02** on an Apple silicon Mac (Docker 29.9.3, amd64
+emulated), at `62db1bae`:
+
+| Radio | Board | Compiler | Bytes | SHA-256 |
+|---|---|---|---|---|
+| DM-32UV | `dm32` | csky-elf-gcc 14.2.0 | 777,592 | `1b69a27841f6c1d3e926b4b859e024bb7c0fe813b0046def4c012c541fe7cc95` |
+| DM-1701 | `dm1701` | Arm GNU Toolchain 13.3.Rel1 | 704,852 | `37e475ebe70bdfaced85039b00a01ae2ecf6be0a39e8326e76aec32083414658` |
+| RT3S | `mduv380` | Arm GNU Toolchain 13.3.Rel1 | 706,132 | `30a1d79f48f8daace3734e63e10c8acb7065af7f314c9321a09ad93307e38bb1` |
+
+The DM-32UV and DM-1701 images came out identical from clones at three
+different paths, and the RT3S image from two builds at one path.
+RadioFoundry has published no release to compare against, so these hashes
+show the build is repeatable here, not that it equals an upstream artifact,
+and none of the three images has been flashed to a radio.
+
+Under emulation a parallel Arm build stops at the link: GCC 13's LTO step
+takes inherited file descriptors for make's jobserver and aborts in
+`return_token`. The build therefore runs `make -j` first and, if that fails,
+`make` serially, which only redoes what is missing. The image is the same
+either way; a real compile error fails both runs.
+
+### Installing
+
+```bash
+# Show rfoundry's plan; nothing is written
+uv run codeplugger firmware install --radio baofeng_dm32_radiofoundry \
+  --port /dev/cu.usbserial-2120
+
+# Flash, then confirm what the radio reports
+uv run codeplugger firmware install --radio baofeng_dm32_radiofoundry \
+  --port /dev/cu.usbserial-2120 --confirm
+```
+
+Flashing is done by upstream's `rfoundry`, run from `tools/rfoundry` in the
+checkout. It knows each board's bootloader route, keeps the radio's codec or
+writes it from `--stock`, and erases only the sectors it needs. The
+interpreter that runs it (the checkout's `.venv/bin/python` when there is
+one) needs rfoundry's own dependencies: `pyusb`, `libusb-package`,
+`pyserial` and `certifi`. Without `--image`, the build of the newest
+verified revision under `--artifact-root` is used.
+
+The gates, in order:
+
+1. The image's manifest must describe the image beside it, and its board
+   must be the radio's.
+2. The image must be the locked build of a verified revision: its commit is
+   in `VERIFIED_REVISIONS` and its SHA-256 is the one `firmware.lock.json`
+   holds for that commit. `--allow-unverified-firmware` opts in.
+3. The checkout must be at a verified revision with `tools/` unmodified, as
+   for a codeplug write, because `rfoundry` is run from it.
+   `--allow-unverified-rfoundry` opts in.
+4. `rfoundry flash --dry-run` prints the plan: which sectors are erased and
+   written, and what happens to the codec. Without `--confirm` it stops here.
+5. `rfoundry flash` runs attached to the terminal. It asks for the
+   bootloader keys to be held at the radio and for a last confirmation, so
+   this step cannot run unattended.
+6. `cps_client info` must then report the commit that was sent. rfoundry
+   exiting cleanly is not treated as the radio running the new firmware.
+
+Each step is written to `.artifacts/<radio>/firmware/operations.jsonl`.
+
+`rfoundry` reports every flash to the RadioFoundry project: the radio model,
+the firmware's version label, variant and feature list, and whether it
+succeeded. That is left on, and the `codeplugger-<commit>` label is what
+marks an install as made through codeplugger, since the report has no field
+for the calling tool. Setting `REPORTING=0` in the environment turns the
+report off.
+
+**Not hardware-verified.** No radio has been flashed through `firmware
+install`. On 2026-12-02 the plan step ran against the real `rfoundry` with no
+radio attached: it verified the DM-32UV image against its manifest and then
+refused to plan without a stock file, and the command stopped with nothing
+written. Gates 5 and 6 have only run against stand-ins in the test suite, so
+the first real install should be watched, with the stock firmware file at
+hand.
 
 ## P4 TOML and `p64tool`
 

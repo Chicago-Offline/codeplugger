@@ -214,6 +214,28 @@ Working today:
   off USB on dmrconf's closing command. The RT3S entry remains unbadged:
   `eam_rt3s_01` runs OpenGD77, and nothing has been written to an RT3S on
   this firmware.
+- RadioFoundry firmware is pinned as well as written to (2026-12-02), so a
+  RadioFoundry radio is one firmware commit plus one codeplug. Three pieces,
+  all keyed on `VERIFIED_REVISIONS`, the list that pins the checkout.
+  `program` reads the commit the radio reports in `cps_client info`, logs it,
+  and refuses a write to firmware that is not a verified revision
+  (`--allow-unverified-firmware` opts in). `codeplugger firmware build`
+  (`backends/radiofoundry_firmware.py`) compiles a radio's image from a
+  scratch clone of the checkout at one commit, in the toolchain container
+  that commit pins, packages it with upstream's `release.py`, and compares
+  its SHA-256 with `radios/<id>/firmware.lock.json`; the board comes from a
+  new `radiofoundry_firmware` capabilities block. `codeplugger firmware
+  install` flashes a locked image through upstream's `rfoundry`, showing its
+  plan first and afterwards requiring the radio to report the commit that
+  was sent. **Builds reproduced 2026-12-02** at `62db1bae` for all three
+  radios (`dm32` 777,592 bytes, `dm1701` 704,852, `mduv380` 706,132; hashes
+  in the lock files), each byte-identical across repeated builds from fresh
+  clones on an Apple silicon Mac under amd64 emulation. Upstream has no
+  published release to compare with, so that is repeatability, not equality
+  with an upstream artifact. **The install path is not hardware-verified**:
+  its plan step has run against the real `rfoundry` with no radio attached,
+  and the flash and the read-back of the radio's commit only against
+  stand-ins in tests.
 - Analog radios (UV-5R Mini, Ailunce HA2, Retevis C64, Baofeng BF-888S, Baofeng
   W31E, Yaesu FT-270R / FT-277R / FT-2800M): CHIRP CSV export (FM, with NFM
   as its narrow bandwidth, and receive-only AM), either imported in the CHIRP
@@ -702,6 +724,17 @@ Known gaps not tracked by an item above:
   behaviour at that revision: the group-list cleanup is switched off because
   it drops every list from qdmr 0.15.1's export, and serial faults are
   retried around a write loop that does not catch them itself.
+- `codeplugger firmware install` has never flashed a radio. Until one
+  install has been watched end to end on each board, the firmware gate in
+  `program` is the part of the firmware work that is proven, and it was
+  proven only against the `info` output format, not on a bench: the next
+  `program --confirm` on a RadioFoundry radio is its first hardware run. Two
+  limits on what the lock pins: the C-SKY toolchain image is pinned upstream
+  by tag, not digest, so a re-pushed tag surfaces as a lock mismatch rather
+  than being prevented, and the AMBE codec is outside the build entirely.
+  Arm boards are built inside the C-SKY image with the Arm toolchain mounted
+  in, because upstream publishes no runnable image of its pinned Arm
+  compiler; an upstream change to either image's layout breaks that.
 
 ## Later
 
