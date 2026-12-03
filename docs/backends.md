@@ -285,11 +285,12 @@ Both ran RadioFoundry at git `62db1bae`. The RT3S entry has not been written
 on this firmware. The DM-32's progress bar is not evidence either way: it sat
 at 5% long after a read had finished on disk.
 
-The firmware gate (4) has been evaluated on one real identity read and not
-yet through a full `program --confirm`: on 2026-12-02 an RT3S reported
+The firmware gate (4) has been evaluated on real identity reads and not yet
+through a full `program --confirm`: on 2026-12-02 an RT3S reported
 `git=acd7cd69`, `build=20261202172407`, and the check refused it as
 unverified, which is the right answer for a radio running a newer commit
-than the list holds.
+than the list holds. After `firmware install` put `62db1bae` on it, the same
+read passed.
 
 When the port cannot be opened at all (`Resource busy`), another program has
 it. On the bench Mac that was `gpsd`, started by a LaunchDaemon configured
@@ -414,8 +415,8 @@ emulated), at `62db1bae`:
 The DM-32UV and DM-1701 images came out identical from clones at three
 different paths, and the RT3S image from two builds at one path.
 RadioFoundry has published no release to compare against, so these hashes
-show the build is repeatable here, not that it equals an upstream artifact,
-and none of the three images has been flashed to a radio.
+show the build is repeatable here, not that it equals an upstream artifact.
+Only the RT3S image has been flashed to a radio (below).
 
 Under emulation a parallel Arm build stops at the link: GCC 13's LTO step
 takes inherited file descriptors for make's jobserver and aborts in
@@ -472,17 +473,31 @@ marks an install as made through codeplugger, since the report has no field
 for the calling tool. Setting `REPORTING=0` in the environment turns the
 report off.
 
-**The flash is not hardware-verified.** No radio has been flashed through
-`firmware install`. Gates 1 to 4 ran against an RT3S on 2026-12-02: rfoundry
-found it over the debug link running `acd7cd69` with codec
-`mduv380-1926-s11`, read the codec back and chose to keep it, and planned to
-erase and write sectors 3 to 9 while leaving codec sectors 10 and 11 and the
-bootloader alone. Nothing was written to the radio. That dry run does save a
-copy of the radio's codec on the computer, in rfoundry's settings folder.
-Gates 5 and 6 have only run against stand-ins in the test suite, and against
-rfoundry's simulated DM-1701 for the flash itself, so the first real install
-should be watched, with the stock firmware file at hand. On that RT3S the
-install would be a downgrade to `62db1bae`.
+**Hardware-verified 2026-12-02 on the RT3S**, once. The radio was running
+`acd7cd69`, so the install was a downgrade to `62db1bae`. rfoundry found it
+over the debug link, kept its codec (`mduv380-1926-s11`), erased sectors 3
+to 9 and wrote 690 blocks through the bootloader, and left codec sectors 10
+and 11 and the bootloader alone. The radio restarted reporting `62db1bae`
+with DMR voice ready, codeplugger's read-back (gate 6) confirmed the commit,
+and a separate identity read afterwards gave `git=62db1bae`,
+`build=20261130182236`, which passes the firmware gate. That build stamp is
+the commit's time, not the time of the build two days later, which is the
+property the reproducible build depends on.
+
+What that run does not cover:
+
+- It was the second attempt. The first failed within a second of the plan,
+  before the bootloader prompt, and its output was not captured. Three
+  plan-only runs back to back afterwards each found the radio, so the cause
+  is unknown.
+- The DM-32UV, which flashes over the programming cable by a different
+  route, and the DM-1701 have not been flashed through this command. The
+  DM-1701 image has only been through rfoundry's simulated flash.
+- No codeplug has been written to a radio whose firmware was installed this
+  way.
+
+A plan-only run saves a copy of the radio's codec on the computer, in
+rfoundry's settings folder, the first time it sees the radio.
 
 ## P4 TOML and `p64tool`
 

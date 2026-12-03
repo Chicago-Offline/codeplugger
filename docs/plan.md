@@ -232,12 +232,13 @@ Working today:
   in the lock files), each byte-identical across repeated builds from fresh
   clones on an Apple silicon Mac under amd64 emulation. Upstream has no
   published release to compare with, so that is repeatability, not equality
-  with an upstream artifact. **The flash is not hardware-verified.** On
-  2026-12-02 an RT3S running `acd7cd69` was read over CPS and refused by the
-  firmware check, and `firmware install` without `--confirm` ran against it
-  through rfoundry's plan (keep the codec, rewrite sectors 3 to 9) with
-  nothing written. The flash and the read-back of the radio's commit have
-  only run against stand-ins in tests and rfoundry's simulated DM-1701.
+  with an upstream artifact. **Install hardware-verified 2026-12-02 on the
+  RT3S**, once: a radio running `acd7cd69` was refused by the firmware
+  check, `firmware install` flashed the locked `62db1bae` image through
+  rfoundry (codec kept, sectors 3 to 9 rewritten), and the radio came back
+  reporting `62db1bae` with the commit's own build stamp and passed the
+  check. The DM-32UV's serial route and the DM-1701 have not been flashed
+  this way.
 - Analog radios (UV-5R Mini, Ailunce HA2, Retevis C64, Baofeng BF-888S, Baofeng
   W31E, Yaesu FT-270R / FT-277R / FT-2800M): CHIRP CSV export (FM, with NFM
   as its narrow bandwidth, and receive-only AM), either imported in the CHIRP
@@ -726,11 +727,14 @@ Known gaps not tracked by an item above:
   behaviour at that revision: the group-list cleanup is switched off because
   it drops every list from qdmr 0.15.1's export, and serial faults are
   retried around a write loop that does not catch them itself.
-- `codeplugger firmware install` has never flashed a radio. Until one
-  install has been watched end to end on each board, the firmware gate in
-  `program` is the part of the firmware work that is proven, and only as far
-  as one real identity read (an RT3S at `acd7cd69`, correctly refused): no
-  `program --confirm` has run through it on a RadioFoundry radio yet. Two
+- `codeplugger firmware install` has flashed one radio, an RT3S, on its
+  second attempt; the first failed within a second of the plan and its
+  output was not kept, so the cause is unknown. The DM-32UV and DM-1701
+  have not been flashed through it. The firmware gate in `program` has been
+  evaluated on real identity reads (refusing `acd7cd69`, passing
+  `62db1bae`), but no `program --confirm` has run through it on a
+  RadioFoundry radio yet, and no codeplug has been written to an RT3S on
+  this firmware. Two
   limits on what the lock pins: the C-SKY toolchain image is pinned upstream
   by tag, not digest, so a re-pushed tag surfaces as a lock mismatch rather
   than being prevented, and the AMBE codec is outside the build entirely.
