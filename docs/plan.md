@@ -191,11 +191,12 @@ Working today:
   radio against an image, where dmrconf can only archive a read-back.
   dmrconf keeps the one job only it can do, encoding the YAML, through
   RadioFoundry's `codeplug_port.py`, which is imported from the checkout
-  rather than copied and which restores the TX contacts qdmr's encoder
-  drops. The gates are the house pattern (confirm, identity, mandatory
+  rather than copied and which puts back the TX contacts qdmr's encoder
+  drops and clears the TS1 override it gives every contact. The gates are
+  the house pattern (confirm, identity, mandatory
   backup, write, read-back, verify) with two bench lessons built in. A
   byte compare is the wrong judge of a write: a DM-1701 whose decoded
-  read-back matched the YAML sent line for line still differed in 8,634
+  read-back matched the image's YAML line for line still differed in 8,634
   bytes, all of them VFO A scratch the radio rewrites or padding that is
   never sent, so a failed byte compare falls back to decoding the read-back
   and comparing that. And radio type 6 is not an identity: it is the
@@ -203,17 +204,27 @@ Working today:
   a board, and reading it as "MD-UV380" refused every correct DM-32 write.
   **Hardware-verified 2026-12-01** on the DM-32UV (`eam_dm32_02`, 279
   channels / 30 zones / 23 contacts / 5 group lists, decoded read-back
-  identical to the codeplug sent) and on the DM-1701 (the same counts,
-  decoded read-back identical). The DM-1701 had been verified the day
-  before over the `dmrconf` path, which both STM32 entries still carry a
-  block for (**2026-11-30**, `eam_dm1701_01`, 278 channels / 30 zones,
+  identical to the encoded image) and on the DM-1701 (the same counts,
+  decoded read-back identical). **Both need redoing**: a third lesson came
+  on 2026-12-02, when an RT3S written the same way read back clean while
+  holding 9 of its profile's 38 TX contacts and a TS1 override on all 23
+  contacts. Upstream finds channels and contacts by qdmr's indentation and
+  took codeplugger's export, whose list items start in column zero, for
+  empty lists, so neither fix-up ran, and both verify steps compare the
+  radio with the encoded image rather than with the export. The backend now
+  hands upstream a re-indented copy and refuses an image that differs from
+  the export in a channel's TX contact or a contact's timeslot override.
+  **Hardware-verified with that fix 2026-12-02 on the RT3S** (`eam_rt3s_01`,
+  232 channels / 8 zones / 23 contacts / 5 group lists): 29 contacts put
+  back, 23 overrides cleared, and the decoded read-back compared with the
+  export shows no differences. The DM-1701 had first been written over the
+  `dmrconf` path, which both STM32 entries still
+  carry a block for (**2026-11-30**, `eam_dm1701_01`, 278 channels / 30 zones,
   read-back decoded equal to the intended image); that run added `--port`
   -> `--device` plumbing to the dmrconf backend (macOS lists `cu.*` and
   `tty.*` as two devices and qdmr refuses to choose), a CLI
   `--init-codeplug` flag, and a read-back retry because the radio reboots
-  off USB on dmrconf's closing command. The RT3S entry remains unbadged:
-  `eam_rt3s_01` runs OpenGD77, and nothing has been written to an RT3S on
-  this firmware.
+  off USB on dmrconf's closing command.
 - RadioFoundry firmware is pinned as well as written to (2026-12-02), so a
   RadioFoundry radio is one firmware commit plus one codeplug. Three pieces,
   all keyed on `VERIFIED_REVISIONS`, the list that pins the checkout.
@@ -727,14 +738,18 @@ Known gaps not tracked by an item above:
   behaviour at that revision: the group-list cleanup is switched off because
   it drops every list from qdmr 0.15.1's export, and serial faults are
   retried around a write loop that does not catch them itself.
-- `codeplugger firmware install` has flashed one radio, an RT3S, on its
-  second attempt; the first failed within a second of the plan and its
-  output was not kept, so the cause is unknown. The DM-32UV and DM-1701
-  have not been flashed through it. The firmware gate in `program` has been
-  evaluated on real identity reads (refusing `acd7cd69`, passing
-  `62db1bae`), but no `program --confirm` has run through it on a
-  RadioFoundry radio yet, and no codeplug has been written to an RT3S on
-  this firmware. Two
+- `codeplugger firmware install` has flashed one radio, an RT3S (the
+  first attempt stopped before flashing because the radio was not ready).
+  The DM-32UV and DM-1701 have not been flashed through it. The firmware
+  gate in `program` has run on that one radio: it refused `acd7cd69` on an
+  identity read and passed `62db1bae` through a full `program --confirm`.
+- The DM-1701 and DM-32UV written on 2026-12-01 need re-programming through
+  the fixed `radiofoundry-cps` path: they very likely hold codeplugs with
+  most DMR channels' TX contacts missing and a TS1 override on every
+  contact, and neither has been read back to confirm it. Their `hw` flags on
+  the site were earned by writes that matched the encoded image, not the
+  export, and the RT3S RadioFoundry row, which now has a write that matches
+  its export, carries no flag yet. Two
   limits on what the lock pins: the C-SKY toolchain image is pinned upstream
   by tag, not digest, so a re-pushed tag surfaces as a lock mismatch rather
   than being prevented, and the AMBE codec is outside the build entirely.

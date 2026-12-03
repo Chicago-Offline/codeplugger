@@ -38,6 +38,8 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
+import yaml
+
 from ..artifacts import ArtifactStore
 
 
@@ -188,6 +190,112 @@ def firmware_verified(reported: str) -> bool:
     if len(short) < 8 or any(char not in "0123456789abcdef" for char in short):
         return False
     return any(commit.startswith(short) for commit in VERIFIED_REVISIONS)
+
+
+class _QdmrStyleDumper(yaml.SafeDumper):
+    """Writes list items indented under their key, as qdmr writes its files."""
+
+    def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
+        return super().increase_indent(flow, False)
+
+
+class _DecodedLoader(yaml.SafeLoader):
+    """Reads what dmrconf decodes, which tags defaulted values (`!default`)."""
+
+
+def _untagged(loader: yaml.Loader, _suffix: str, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    return loader.construct_mapping(node)
+
+
+_DecodedLoader.add_multi_constructor("!", _untagged)
+
+
+def qdmr_style(export_text: str) -> str:
+    """Re-indent an export the way qdmr writes YAML, for upstream's parser.
+
+    The same document, list items at two spaces and their fields at six
+    instead of at zero and four. `tools/codeplug_port.py` finds channels and
+    contacts by that indentation rather than by parsing YAML, and takes a list
+    whose items start in column zero for an empty one. Given the export as
+    codeplugger writes it, both of its fix-ups therefore did nothing and said
+    nothing: no TX contact was put back, and no contact's timeslot override
+    was cleared. An RT3S programmed that way had 9 of 38 TX contacts and
+    `timeSlotOverride: TS1` on all 23 contacts, behind a clean verify.
+    """
+
+    return yaml.dump(
+        yaml.safe_load(export_text),
+        Dumper=_QdmrStyleDumper,
+        sort_keys=False,
+        allow_unicode=True,
+    )
+
+
+def conversion_losses(export_text: str, encoded_text: str) -> list[str]:
+    """What the encoded image says differently from the export, per channel.
+
+    `encoded_text` is the YAML dmrconf decodes from the image about to be
+    written. The verify steps compare the radio with that image, so anything
+    the encoder dropped on the way there passes them; this is the comparison
+    with what was actually asked for. Two things qdmr's open-firmware encoder
+    is known to do are checked: it writes a channel's TX contact or its group
+    list but not both, and it gives every contact a TS1 override, which the
+    firmware then prefers to the channel's own timeslot.
+    """
+
+    export = yaml.safe_load(export_text) or {}
+    encoded = yaml.load(encoded_text, Loader=_DecodedLoader) or {}
+
+    def bodies(document: Mapping[str, Any], section: str) -> list[tuple[str, dict]]:
+        return [
+            (kind, body)
+            for item in document.get(section) or ()
+            for kind, body in item.items()
+        ]
+
+    def override(body: Mapping[str, Any]) -> str | None:
+        value = (body.get("openGD77") or {}).get("timeSlotOverride")
+        return None if value in (None, "None") else str(value)
+
+    losses: list[str] = []
+    numbers: dict[str, dict[Any, Any]] = {"export": {}, "encoded": {}}
+    wanted, got = bodies(export, "contacts"), bodies(encoded, "contacts")
+    if len(wanted) != len(got):
+        losses.append(f"{len(wanted)} contacts exported, {len(got)} encoded")
+    for (_, sent), (_, made) in zip(wanted, got):
+        numbers["export"][sent.get("id")] = sent.get("number")
+        numbers["encoded"][made.get("id")] = made.get("number")
+        if sent.get("number") != made.get("number"):
+            losses.append(
+                f"contact '{sent.get('name')}' is {made.get('number')}, "
+                f"not {sent.get('number')}"
+            )
+        elif override(sent) != override(made):
+            losses.append(
+                f"contact '{sent.get('name')}' has timeslot override "
+                f"{override(made)}, the export asked for {override(sent)}"
+            )
+
+    wanted, got = bodies(export, "channels"), bodies(encoded, "channels")
+    if len(wanted) != len(got):
+        losses.append(f"{len(wanted)} channels exported, {len(got)} encoded")
+    for (kind, sent), (_, made) in zip(wanted, got):
+        if kind != "dmr" or not sent.get("contact"):
+            continue
+        name = sent.get("name")
+        want = numbers["export"].get(sent["contact"])
+        if not made.get("contact"):
+            losses.append(f"channel '{name}' lost its TX contact ({want})")
+        elif numbers["encoded"].get(made["contact"]) != want:
+            losses.append(
+                f"channel '{name}' has TX contact "
+                f"{numbers['encoded'].get(made['contact'])}, not {want}"
+            )
+    return losses
 
 
 def _interpreter(root: Path) -> str:
@@ -680,12 +788,16 @@ class RadioFoundryCps:
         DfuSe targets are flattened into an image whose file offset is the
         wire address. Upstream does both halves, including putting back the TX
         contacts its encoder drops, so both halves are called rather than
-        copied.
+        copied. What comes back is then compared with the export, and an image
+        that says something else is refused rather than returned.
         """
 
         work_dir.mkdir(parents=True, exist_ok=True)
         port = self._codeplug_port()
         session = _PortSession(work_dir, self.dmrconf)
+        export_text = export_path.read_text(encoding="utf-8")
+        source = work_dir / "export-qdmr-style.yaml"
+        source.write_text(qdmr_style(export_text), encoding="utf-8")
         # cleanup=False on purpose. Upstream's clean_group_lists() prunes RX
         # group lists it considers redundant, but its text rewrite only
         # understands a flow-style "groupLists: []". Against the block
@@ -696,8 +808,23 @@ class RadioFoundryCps:
         # The lists are wanted here regardless: the verified DM-1701 write
         # carried all five.
         dfu_path, yaml_path, report = port.convert_for_rfoundry(
-            session, str(export_path), target.dmrconf_radio_key, cleanup=False
+            session, str(source), target.dmrconf_radio_key, cleanup=False
         )
+        command = [str(self.dmrconf), "encode", "--radio", target.dmrconf_radio_key]
+        losses = conversion_losses(
+            export_text, Path(yaml_path).read_text(encoding="utf-8")
+        )
+        if losses:
+            shown = "; ".join(losses[:6])
+            if len(losses) > 6:
+                shown += f"; and {len(losses) - 6} more"
+            self._record(
+                "encode", "failure", command, [export_path, Path(yaml_path)], shown
+            )
+            raise RadioFoundryError(
+                f"the encoded codeplug differs from the export in {len(losses)} "
+                f"place(s), so it will not be used: {shown}"
+            )
         targets = port.parse_dfuse(Path(dfu_path).read_bytes())
         image, _regions = port.dfu_image(targets)
         out = work_dir / "rfoundry-codeplug.img"
@@ -710,7 +837,7 @@ class RadioFoundryCps:
         self._record(
             "encode",
             "success",
-            [str(self.dmrconf), "encode", "--radio", target.dmrconf_radio_key],
+            command,
             [export_path, out],
             detail=(
                 f"contacts={report.get('contacts')} "

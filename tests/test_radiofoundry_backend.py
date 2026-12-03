@@ -7,6 +7,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from codeplugger.artifacts import ArtifactStore
 from codeplugger.backends.radiofoundry import (
@@ -16,7 +17,9 @@ from codeplugger.backends.radiofoundry import (
     RadioFoundryError,
     RadioFoundryTarget,
     checkout_revision,
+    conversion_losses,
     firmware_verified,
+    qdmr_style,
     radiofoundry_root,
 )
 
@@ -560,6 +563,8 @@ def test_conversion_disables_upstream_group_list_cleanup(tmp_path: Path) -> None
     root = _checkout(tmp_path)
     cps = RadioFoundryCps(root=root)
     seen: dict = {}
+    export = tmp_path / "codeplug.yaml"
+    export.write_text(EXPORT)
 
     class FakePort:
         @staticmethod
@@ -567,7 +572,9 @@ def test_conversion_disables_upstream_group_list_cleanup(tmp_path: Path) -> None
             seen["cleanup"] = cleanup
             dfu = tmp_path / "out.dfu"
             dfu.write_bytes(b"\x00")
-            return str(dfu), str(tmp_path / "out.yaml"), {"contacts": (9, 9)}
+            encoded = tmp_path / "out.yaml"
+            encoded.write_text(ENCODED)
+            return str(dfu), str(encoded), {"contacts": (9, 9)}
 
         @staticmethod
         def parse_dfuse(_data):
@@ -579,9 +586,111 @@ def test_conversion_disables_upstream_group_list_cleanup(tmp_path: Path) -> None
 
     # The wrapper is a frozen dataclass, so shadow the method past __setattr__.
     object.__setattr__(cps, "_codeplug_port", lambda: FakePort())
-    cps.build_image(tmp_path / "codeplug.yaml", _target(), tmp_path / "work")
+    cps.build_image(export, _target(), tmp_path / "work")
 
     assert seen["cleanup"] is False
+
+
+# -- what the encoder drops -----------------------------------------------
+
+# The export as codeplugger writes it: list items start in column zero.
+EXPORT = """\
+contacts:
+- dmr:
+    id: cont1
+    name: FAMILY
+    type: GroupCall
+    number: 99
+channels:
+- fm:
+    id: ch1
+    name: FAM ALL
+- dmr:
+    id: ch2
+    name: DMR FAM T2
+    timeSlot: TS2
+    groupList: grp1
+    contact: cont1
+"""
+
+# What dmrconf decodes from a faithful image, tags and flow style included.
+ENCODED = """\
+contacts:
+  - dmr: {id: cont1, name: FAMILY, type: GroupCall, number: 99, openGD77: {timeSlotOverride: None}}
+channels:
+  - fm:
+      id: ch1
+      name: FAM ALL
+      squelch: !default ""
+  - dmr:
+      id: ch2
+      name: DMR FAM T2
+      timeSlot: TS2
+      groupList: grp1
+      contact: cont1
+"""
+
+
+def test_the_export_reaches_upstream_in_the_indentation_its_parser_reads() -> None:
+    """Upstream takes a list whose items start in column zero for an empty one.
+
+    Its two fix-ups then do nothing and report nothing, which is how an RT3S
+    came to hold 9 of 38 TX contacts behind a clean verify.
+    """
+
+    styled = qdmr_style(EXPORT)
+
+    assert yaml.safe_load(styled) == yaml.safe_load(EXPORT)
+    lines = styled.splitlines()
+    assert "  - dmr:" in lines and "      name: DMR FAM T2" in lines
+    assert not any(line.startswith("- ") for line in lines)
+
+
+def test_a_faithful_encoding_has_no_losses() -> None:
+    assert conversion_losses(EXPORT, ENCODED) == []
+
+
+def test_a_dropped_tx_contact_and_a_forced_timeslot_are_both_reported() -> None:
+    """Both pass a read-back verify, because the image itself carries them."""
+
+    encoded = ENCODED.replace("      contact: cont1\n", "").replace(
+        "timeSlotOverride: None", "timeSlotOverride: TS1"
+    )
+
+    losses = conversion_losses(EXPORT, encoded)
+
+    assert len(losses) == 2
+    assert "channel 'DMR FAM T2' lost its TX contact (99)" in losses
+    assert any("'FAMILY' has timeslot override TS1" in loss for loss in losses)
+
+
+def test_an_image_that_lost_a_tx_contact_is_refused_before_the_write(
+    tmp_path: Path,
+) -> None:
+    root = _checkout(tmp_path)
+    store = ArtifactStore(tmp_path, "retevis_rt3s_radiofoundry", "bench")
+    cps = RadioFoundryCps(root=root, artifact_store=store)
+    export = tmp_path / "codeplug.yaml"
+    export.write_text(EXPORT)
+    seen: dict = {}
+
+    class FakePort:
+        @staticmethod
+        def convert_for_rfoundry(sess, src, driver, cleanup=True):
+            seen["source"] = Path(src).read_text()
+            encoded = tmp_path / "out.yaml"
+            encoded.write_text(ENCODED.replace("      contact: cont1\n", ""))
+            return str(tmp_path / "out.dfu"), str(encoded), {"contacts": (0, 0)}
+
+    object.__setattr__(cps, "_codeplug_port", lambda: FakePort())
+
+    with pytest.raises(RadioFoundryError, match="'DMR FAM T2' lost its TX contact"):
+        cps.build_image(export, _target(), tmp_path / "work")
+
+    assert "  - dmr:" in seen["source"].splitlines()
+    assert not (tmp_path / "work" / "rfoundry-codeplug.img").exists()
+    record = json.loads(store.log_path.read_text().splitlines()[-1])
+    assert (record["operation"], record["status"]) == ("encode", "failure")
 
 
 def test_tool_modules_register_under_their_import_name(tmp_path: Path) -> None:
