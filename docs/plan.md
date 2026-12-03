@@ -205,7 +205,8 @@ Working today:
   **Hardware-verified 2026-12-01** on the DM-32UV (`eam_dm32_02`, 279
   channels / 30 zones / 23 contacts / 5 group lists, decoded read-back
   identical to the encoded image) and on the DM-1701 (the same counts,
-  decoded read-back identical). **Both need redoing**: a third lesson came
+  decoded read-back identical). **Neither write was what it claimed**: a
+  third lesson came
   on 2026-12-02, when an RT3S written the same way read back clean while
   holding 9 of its profile's 38 TX contacts and a TS1 override on all 23
   contacts. Upstream finds channels and contacts by qdmr's indentation and
@@ -214,10 +215,15 @@ Working today:
   radio with the encoded image rather than with the export. The backend now
   hands upstream a re-indented copy and refuses an image that differs from
   the export in a channel's TX contact or a contact's timeslot override.
-  **Hardware-verified with that fix 2026-12-02 on the RT3S** (`eam_rt3s_01`,
-  232 channels / 8 zones / 23 contacts / 5 group lists): 29 contacts put
-  back, 23 overrides cleared, and the decoded read-back compared with the
-  export shows no differences. The DM-1701 had first been written over the
+  **Hardware-verified with that fix 2026-12-02** on the RT3S (`eam_rt3s_01`)
+  and on a DM-32UV (`eam_dm32_03`), both carrying the same codeplug (232
+  channels / 8 zones / 23 contacts / 5 group lists): 29 contacts put back,
+  23 overrides cleared, and for each the decoded read-back compared with the
+  export shows no differences. That DM-32UV had been carrying the
+  279-channel bench codeplug from the old path, and read back with no TX
+  contact on any of its 31 DMR channels that have a group list, which
+  confirms the loss on a second model. The DM-1701 had first been written
+  over the
   `dmrconf` path, which both STM32 entries still
   carry a block for (**2026-11-30**, `eam_dm1701_01`, 278 channels / 30 zones,
   read-back decoded equal to the intended image); that run added `--port`
@@ -743,13 +749,14 @@ Known gaps not tracked by an item above:
   The DM-32UV and DM-1701 have not been flashed through it. The firmware
   gate in `program` has run on that one radio: it refused `acd7cd69` on an
   identity read and passed `62db1bae` through a full `program --confirm`.
-- The DM-1701 and DM-32UV written on 2026-12-01 need re-programming through
-  the fixed `radiofoundry-cps` path: they very likely hold codeplugs with
-  most DMR channels' TX contacts missing and a TS1 override on every
-  contact, and neither has been read back to confirm it. Their `hw` flags on
-  the site were earned by writes that matched the encoded image, not the
-  export, and the RT3S RadioFoundry row, which now has a write that matches
-  its export, carries no flag yet. Two
+- The DM-1701 written on 2026-12-01 needs re-programming through the fixed
+  `radiofoundry-cps` path: it very likely holds a codeplug with most DMR
+  channels' TX contacts missing and a TS1 override on every contact, as the
+  RT3S and a DM-32UV written the same way both did, and it has not been
+  read back. Its `hw` flag on the site was earned by a write that matched
+  the encoded image, not the export. The DM-32UV row's flag is now backed by
+  a write that matches its export, and the RT3S RadioFoundry row, which has
+  one too, carries no flag yet. Two
   limits on what the lock pins: the C-SKY toolchain image is pinned upstream
   by tag, not digest, so a re-pushed tag surfaces as a lock mismatch rather
   than being prevented, and the AMBE codec is outside the build entirely.

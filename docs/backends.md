@@ -299,24 +299,35 @@ the operation log say which of the two it was.
 Both ran RadioFoundry at git `62db1bae`. The DM-32's progress bar is not
 evidence either way: it sat at 5% long after a read had finished on disk.
 
-**Those two writes need redoing.** They predate gate 6 and the re-indented
-export, and "identical" above means identical to the encoded image, not to
-the export. An RT3S programmed the same way on 2026-12-02 read back clean
-while holding 9 of the profile's 38 TX contacts and a TS1 override on all 23
-contacts; RadioFoundry's spec says a channel without a contact talks to TG 9.
-The DM-1701 and DM-32UV went through the same path with the same export
-style, so they very likely carry the same loss. Neither has been read back
-to check.
+**Those writes went through the old path, and one has been checked.** They
+predate gate 6 and the re-indented export, and "identical" above means
+identical to the encoded image, not to the export. An RT3S programmed the
+same way on 2026-12-02 read back clean while holding 9 of the profile's 38 TX
+contacts and a TS1 override on all 23 contacts; RadioFoundry's spec says a
+channel without a contact talks to TG 9. A DM-32UV carrying the 279-channel
+bench codeplug was then read before being re-programmed: none of its 31 DMR
+channels with a group list had a TX contact, and all 23 contacts carried the
+TS1 override. The DM-1701 went through the same path and has not been read
+back; it should be re-programmed.
 
-**Hardware-verified 2026-12-02 on the RT3S** (`eam_rt3s_01`), with the fix:
-232 channels, 8 zones, 23 contacts and 5 group lists. Upstream cleared the 23
-overrides and put 29 contacts back, the write changed 52 bytes, the
-byte-for-byte verify passed, and the read-back decoded and compared with the
-export showed no differences: 38 of 38 TX contacts, no timeslot overrides.
-This was also the first `program --confirm` through the firmware gate (4):
-it passed on `git=62db1bae`, `build=20261130182236`, after `firmware
-install` had put that commit on the radio. Before the install the same radio
-reported `acd7cd69` and the check refused it.
+**Hardware-verified 2026-12-02 with the fix**, on two radios carrying the
+same codeplug (232 channels, 8 zones, 23 contacts, 5 group lists), each
+passing the firmware gate (4) on `git=62db1bae`, `build=20261130182236`:
+
+- RT3S (`eam_rt3s_01`, USB): upstream cleared the 23 overrides and put 29
+  contacts back, the write changed 52 bytes, and the byte-for-byte verify
+  passed. This was the first `program --confirm` through the firmware gate,
+  after `firmware install` had put that commit on the radio; before the
+  install the same radio reported `acd7cd69` and the check refused it.
+- DM-32UV (`eam_dm32_03`, programming cable, offset `0x700000`): the write
+  took 35 seconds and the whole run under two minutes. The byte compare
+  differed in 4,541 bytes, 29 in the VFO scratch area and 4,512 of padding
+  at `0x020000`, all equal to the pre-write backup, and the decoded compare
+  was identical.
+
+For both, the read-back decoded and compared with the export shows no
+differences: 38 of 38 TX contacts and no timeslot overrides. The two exports
+are the same document, so the two radios hold the same codeplug.
 
 When the port cannot be opened at all (`Resource busy`), another program has
 it. On the bench Mac that was `gpsd`, started by a LaunchDaemon configured
