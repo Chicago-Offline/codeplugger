@@ -173,10 +173,19 @@ the `radiofoundry-cps` backend, which drives RadioFoundry's own
 
 `dmrconf` is still required, for encoding only. Rendering YAML into an image
 stays with qdmr's encoder, reached through RadioFoundry's
-`tools/codeplug_port.py`, which puts back the TX contacts that encoder drops
-from DMR channels. The backend imports that module from the checkout rather
-than keeping a copy of it. Its optional group-list cleanup is switched off: it
-mangles the block-style `groupLists` qdmr 0.15.1 exports and drops every list.
+`tools/codeplug_port.py`. That module undoes two things the encoder does: it
+writes a channel's TX contact or its group list but never both, so the
+contact is put back, and it gives every contact a TS1 override that the
+firmware prefers to the channel's own timeslot, so the override is cleared.
+The backend imports that module from the checkout rather than keeping a copy
+of it. Its optional group-list cleanup is switched off: it mangles the
+block-style `groupLists` qdmr 0.15.1 exports and drops every list.
+
+Upstream finds channels and contacts by their indentation, as qdmr writes
+them, and reads a list whose items start in column zero as empty. Codeplugger
+writes its export that way, so the backend hands upstream a re-indented copy
+(`export-qdmr-style.yaml` in the work directory), and then compares the
+encoded result with the export itself (gate 6).
 
 What it needs:
 
@@ -254,7 +263,12 @@ The write gates, in order:
    the firmware a write went to as well as the tools that sent it.
 5. A full read of the configured regions into the backup, retried across the
    post-session reboot.
-6. The export is encoded and flattened into the image the CPS wire wants.
+6. The export is encoded and flattened into the image the CPS wire wants,
+   and the image is decoded and compared with the export. An image in which
+   a channel has lost or changed its TX contact, or a contact has a timeslot
+   override the export did not ask for, is refused before anything is
+   written. The read-back checks below compare the radio with the image, so
+   this is the only gate that compares it with what was asked for.
 7. The write. A serial fault mid-write is retried up to three times; a resumed
    attempt only re-sends sectors that still differ. A refusal from the radio
    is not retried.
@@ -264,33 +278,45 @@ The write gates, in order:
    was sent, and only a mismatch there fails the write.
 
 The fallback in step 9 exists because a byte compare flags good writes. On a
-DM-1701 whose decoded read-back was identical to the YAML sent, the compare
+DM-1701 whose decoded read-back was identical to the YAML decoded from the
+image, the compare
 still reported 8,634 differing bytes: 26 in the VFO A scratch area, which the
 radio rewrites, and 8,608 of padding between image sections that is never
 sent. The decoded compare checks channel, zone, contact and group-list counts
 first; matching counts with differing YAML text still pass, and the output and
 the operation log say which of the two it was.
 
-**Hardware-verified 2026-12-01** on both radios that have been tried:
+**Hardware-verified 2026-12-01** on the first two radios that were tried:
 
 - DM-32UV (`eam_dm32_02`, over a USB-serial programming cable): 279 channels,
   30 zones, 23 contacts and 5 group lists written at offset `0x700000`. The
   pre-write backup and the read-back were both 1,179,648 bytes, and the
-  decoded read-back was identical to the codeplug sent.
+  decoded read-back was identical to the encoded image.
 - DM-1701: the same codeplug shape, with the decoded read-back identical to
-  the YAML sent line for line. This is the write the byte-compare figures
+  the encoded image line for line. This is the write the byte-compare figures
   above come from.
 
-Both ran RadioFoundry at git `62db1bae`. The RT3S entry has not been written
-on this firmware. The DM-32's progress bar is not evidence either way: it sat
-at 5% long after a read had finished on disk.
+Both ran RadioFoundry at git `62db1bae`. The DM-32's progress bar is not
+evidence either way: it sat at 5% long after a read had finished on disk.
 
-The firmware gate (4) has been evaluated on real identity reads and not yet
-through a full `program --confirm`: on 2026-12-02 an RT3S reported
-`git=acd7cd69`, `build=20261202172407`, and the check refused it as
-unverified, which is the right answer for a radio running a newer commit
-than the list holds. After `firmware install` put `62db1bae` on it, the same
-read passed.
+**Those two writes need redoing.** They predate gate 6 and the re-indented
+export, and "identical" above means identical to the encoded image, not to
+the export. An RT3S programmed the same way on 2026-12-02 read back clean
+while holding 9 of the profile's 38 TX contacts and a TS1 override on all 23
+contacts; RadioFoundry's spec says a channel without a contact talks to TG 9.
+The DM-1701 and DM-32UV went through the same path with the same export
+style, so they very likely carry the same loss. Neither has been read back
+to check.
+
+**Hardware-verified 2026-12-02 on the RT3S** (`eam_rt3s_01`), with the fix:
+232 channels, 8 zones, 23 contacts and 5 group lists. Upstream cleared the 23
+overrides and put 29 contacts back, the write changed 52 bytes, the
+byte-for-byte verify passed, and the read-back decoded and compared with the
+export showed no differences: 38 of 38 TX contacts, no timeslot overrides.
+This was also the first `program --confirm` through the firmware gate (4):
+it passed on `git=62db1bae`, `build=20261130182236`, after `firmware
+install` had put that commit on the radio. Before the install the same radio
+reported `acd7cd69` and the check refused it.
 
 When the port cannot be opened at all (`Resource busy`), another program has
 it. On the bench Mac that was `gpsd`, started by a LaunchDaemon configured
@@ -486,15 +512,15 @@ property the reproducible build depends on.
 
 What that run does not cover:
 
-- It was the second attempt. The first failed within a second of the plan,
-  before the bootloader prompt, and its output was not captured. Three
-  plan-only runs back to back afterwards each found the radio, so the cause
-  is unknown.
+- It was the second attempt. On the first the radio was not ready when
+  rfoundry went to flash, and the run stopped within a second of the plan
+  with nothing written; the operator started over.
 - The DM-32UV, which flashes over the programming cable by a different
   route, and the DM-1701 have not been flashed through this command. The
   DM-1701 image has only been through rfoundry's simulated flash.
-- No codeplug has been written to a radio whose firmware was installed this
-  way.
+
+A codeplug was then written to that RT3S with `program --confirm`, which is
+the write recorded under `radiofoundry-cps` above.
 
 A plan-only run saves a copy of the radio's codec on the computer, in
 rfoundry's settings folder, the first time it sees the radio.
