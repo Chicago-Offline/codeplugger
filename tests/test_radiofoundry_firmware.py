@@ -391,6 +391,34 @@ def test_a_radio_still_reporting_other_firmware_is_not_a_finished_install(
     assert (record["operation"], record["status"]) == ("firmware-install", "failure")
 
 
+def test_a_radio_that_goes_silent_after_the_flash_says_the_flash_finished(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An RT3S on the bench answered nothing until it was reset and recabled."""
+
+    installer, flashes, store = _installer(tmp_path, monkeypatch, reports=SHORT)
+    image = _image(tmp_path / "out")
+    lock = _locked(tmp_path, image)
+
+    def silent_radio(command: list[str], **_: object) -> object:
+        if "rfoundry" in command:
+            flashes.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(
+            returncode=1, stdout="", stderr="error: R 9 0x0 32: reply b''"
+        )
+
+    monkeypatch.setattr(f"{MODULE}.subprocess.run", silent_radio)
+    monkeypatch.setattr("codeplugger.backends.radiofoundry.time.sleep", lambda _: None)
+
+    with pytest.raises(RadioFoundryError, match="finished flashing.*not confirmed"):
+        _install(installer, image, lock, confirm=True)
+    assert len(flashes) == 2
+    record = json.loads(store.log_path.read_text().splitlines()[-1])
+    assert (record["operation"], record["status"]) == ("firmware-install", "failure")
+    assert "did not answer" in record["detail"]
+
+
 @pytest.mark.parametrize(
     ("commit", "lock_it", "reason"),
     [
