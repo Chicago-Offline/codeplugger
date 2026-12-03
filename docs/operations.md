@@ -18,7 +18,11 @@ This creates `.artifacts/<radio>/<radio-instance>/reference.html` and
 `operations.jsonl`. The latter records successful profile generation and can
 also be passed to a backend as an `ArtifactStore` to audit device reads and
 writes; `codeplugger program --artifact-root` does this, and the backups and
-read-back images it takes land in the same directory. Generated artifacts are
+read-back images it takes land in the same directory. `codeplugger firmware`
+keeps a log of its own at `.artifacts/<radio>/firmware/operations.jsonl`,
+beside the images it builds, recording each build with its SHA-256 and
+compiler, each comparison with the firmware lock, and each install step.
+Generated artifacts are
 evidence of an operation, not an authoritative profile or RF data source.
 
 The reference begins with the radio model, instance identity, UTC generation

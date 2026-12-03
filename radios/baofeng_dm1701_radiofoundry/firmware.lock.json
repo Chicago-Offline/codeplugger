@@ -1,0 +1,11 @@
+{
+  "board": "dm1701",
+  "format": "codeplugger-firmware-lock/1",
+  "images": {
+    "62db1bae38969bf5ac72764376b31416ba55a71e": {
+      "sha256": "37e475ebe70bdfaced85039b00a01ae2ecf6be0a39e8326e76aec32083414658",
+      "size": 704852,
+      "toolchain": "arm-none-eabi-gcc (Arm GNU Toolchain 13.3.Rel1 (Build arm-13.24)) 13.3.1 20240614"
+    }
+  }
+}

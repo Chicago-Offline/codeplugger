@@ -60,6 +60,21 @@ anything you can download you can also program directly. A collection that
 lives in another repository has to be cloned next to this one; the error says
 which `git clone` to run.
 
+A radio running [RadioFoundry](https://radiofoundry.org/) firmware can have
+the firmware pinned too. `firmware build` compiles it from one commit of a
+RadioFoundry checkout in the toolchain container that commit pins and checks
+the image against a recorded hash; `firmware install` flashes it; and
+`program` then refuses a radio that reports any other firmware:
+
+```bash
+uv run codeplugger firmware build --radio baofeng_dm32_radiofoundry
+uv run codeplugger firmware install --radio baofeng_dm32_radiofoundry \
+  --port /dev/cu.usbserial-2120 --confirm
+```
+
+The build needs Docker; the details and what has been verified are in
+[docs/backends.md](docs/backends.md#radiofoundry-firmware-firmware-build-and-firmware-install).
+
 `--profile` also takes a git URL or a local directory, so a group does not have
 to be in the registry to be usable:
 
@@ -130,6 +145,9 @@ flowchart LR
     exporter["Exporter<br/>CHIRP CSV / qdmr YAML / P4 TOML / benlink plan"]
     cps["CPS tool<br/>CHIRP / vendor CPS"]
     artifacts["Artifacts<br/>HTML reference + operation log"]
+    rfoundry["RadioFoundry checkout<br/>one verified commit"]
+    fwbuild["firmware build<br/>pinned toolchain container, image checked against firmware.lock.json"]
+    fwinstall["firmware install<br/>gated flash through rfoundry"]
     radio["Radio"]
 
     public --> resolve
@@ -140,7 +158,13 @@ flowchart LR
     resolved --> backend --> radio
     resolved --> exporter --> cps --> radio
     resolved --> artifacts
+    rfoundry --> fwbuild --> fwinstall --> radio
+    radio -. "reports its firmware commit" .-> backend
 ```
+
+The firmware path applies to RadioFoundry radios only: their firmware is
+built from one commit and flashed before the codeplug is written, and the
+write is refused when the radio reports any other firmware.
 
 The diagram source is also available in [docs/workflow.mmd](docs/workflow.mmd).
 
@@ -154,7 +178,8 @@ The diagram source is also available in [docs/workflow.mmd](docs/workflow.mmd).
 - [docs/backends.md](docs/backends.md): each exporter and programming
   backend, with the write gates it enforces: CHIRP CSV and `chirp-writer`,
   qdmr YAML and `dmrconf`, qdmr YAML and `radiofoundry-cps` for RadioFoundry
-  firmware, P4 TOML and `p64tool`, benlink.
+  firmware, P4 TOML and `p64tool`, benlink. Also building and installing
+  RadioFoundry firmware at a pinned commit with `codeplugger firmware`.
 - [docs/operations.md](docs/operations.md): HTML reference artifacts,
   operation logs, and the registry-driven fleet dry run.
 - [docs/architecture.md](docs/architecture.md): which repository owns which
@@ -171,7 +196,10 @@ four exporters, the five gated write backends, and HTML/operation-log
 artifacts are working today. Which radios have had a codeplugger-generated
 codeplug written to them and read back is recorded per radio on the
 [project site](https://codeplugger.chicagooffline.com/); the benlink path has
-not yet been accepted against a physical radio. Prebuilt community codeplugs
+not yet been accepted against a physical radio. RadioFoundry firmware builds
+reproducibly from a pinned commit with `codeplugger firmware build`;
+`codeplugger firmware install` has not yet flashed a physical radio. Prebuilt
+community codeplugs
 are published at
 [codeplugger.chicagooffline.com/codeplugs/](https://codeplugger.chicagooffline.com/codeplugs/)
 so members can download a file without installing anything. What comes next,

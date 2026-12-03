@@ -540,6 +540,9 @@ def _program(build: Build, args: argparse.Namespace) -> None:
             allow_unverified_revision=bool(
                 getattr(args, "allow_unverified_rfoundry", False)
             ),
+            allow_unverified_firmware=bool(
+                getattr(args, "allow_unverified_firmware", False)
+            ),
         ).write(
             build.export_path,
             target=target,
@@ -607,6 +610,139 @@ def _command_import(args: argparse.Namespace) -> int:
             "channels reproduce the radio's memory"
         )
     print(f"\nwarning: {PRIVACY_WARNING}", file=sys.stderr)
+    return 0
+
+
+# -- firmware -------------------------------------------------------------
+
+
+def _firmware_radio(args: argparse.Namespace) -> tuple[Radio, Any, Path, ArtifactStore]:
+    """The radio, its firmware block, the RadioFoundry checkout and the log."""
+
+    from .backends.radiofoundry import radiofoundry_root
+    from .backends.radiofoundry_firmware import FirmwareTarget
+
+    radio = find_radio(args.radio, args.radio_root)
+    firmware = FirmwareTarget.from_capabilities(radio.capabilities)
+    root = radiofoundry_root(args.rfoundry_root)
+    return radio, firmware, root, ArtifactStore(args.artifact_root, radio.id, "firmware")
+
+
+def _command_firmware_build(args: argparse.Namespace) -> int:
+    from .backends.radiofoundry import VERIFIED_REVISIONS, RadioFoundryError
+    from .backends.radiofoundry_firmware import (
+        FirmwareBuilder,
+        default_revision,
+        load_lock,
+        lock_path,
+        lock_status,
+        resolve_commit,
+        update_lock,
+    )
+
+    try:
+        radio, firmware, root, store = _firmware_radio(args)
+        commit = resolve_commit(root, args.commit or default_revision())
+        builder = FirmwareBuilder(
+            root=root,
+            artifact_store=store,
+            cache_root=args.cache_root,
+            docker=args.docker,
+            build_image=args.build_image,
+        )
+        if args.jobs:
+            builder.jobs = args.jobs
+        image = builder.build(firmware.board, commit, store.directory / commit[:8])
+
+        lock_file = lock_path(args.radio_root, radio.id)
+        try:
+            status = lock_status(load_lock(lock_file), image)
+        except RadioFoundryError as exc:
+            store.record("firmware-lock", "failure", artifacts=(image.path,), detail=str(exc))
+            raise
+        if status == "unlocked" and args.update_lock:
+            update_lock(lock_file, image)
+            status = "recorded"
+        store.record(
+            "firmware-lock",
+            "success",
+            artifacts=(image.path,),
+            detail=f"{image.commit[:8]} {image.sha256}: {status}",
+        )
+    except RadioFoundryError as exc:
+        raise CommandError(str(exc)) from exc
+
+    print(f"{radio.name}: firmware for board {image.board} at {image.commit[:8]}")
+    print(f"  image:     {image.path}")
+    print(f"  sha256:    {image.sha256}")
+    print(f"  toolchain: {image.toolchain}")
+    print(
+        "  lock:      "
+        + {
+            "locked": f"matches {lock_file}",
+            "recorded": f"recorded in {lock_file}",
+            "unlocked": (
+                f"{lock_file} has no image for this commit; re-run with "
+                "--update-lock to record this one"
+            ),
+        }[status]
+    )
+    if image.commit not in VERIFIED_REVISIONS:
+        print(
+            f"  note:      {image.commit[:8]} is not a hardware-verified "
+            "revision, so installing it needs --allow-unverified-firmware"
+        )
+    return 0
+
+
+def _command_firmware_install(args: argparse.Namespace) -> int:
+    from .backends.radiofoundry import RadioFoundryError, RadioFoundryTarget
+    from .backends.radiofoundry_firmware import (
+        FirmwareImage,
+        FirmwareInstaller,
+        built_image,
+        default_revision,
+        load_lock,
+        lock_path,
+    )
+
+    try:
+        radio, firmware, root, store = _firmware_radio(args)
+        target = RadioFoundryTarget.from_capabilities(radio.capabilities)
+        image = (
+            FirmwareImage.load(args.image)
+            if args.image is not None
+            else built_image(store.directory / default_revision()[:8])
+        )
+        print(
+            f"{radio.name}: {image.path.name} "
+            f"(commit {image.commit[:8]}, SHA-256 {image.sha256})\n"
+        )
+        installed = FirmwareInstaller(
+            root=root,
+            artifact_store=store,
+            port=str(args.port) if args.port else None,
+            allow_unverified_revision=args.allow_unverified_rfoundry,
+            allow_unverified_firmware=args.allow_unverified_firmware,
+        ).install(
+            image,
+            target=target,
+            firmware=firmware,
+            lock=load_lock(lock_path(args.radio_root, radio.id)),
+            stock=args.stock,
+            codec=args.codec,
+            confirm=args.confirm,
+        )
+    except RadioFoundryError as exc:
+        raise CommandError(str(exc)) from exc
+
+    if not installed:
+        print(
+            f"\nNothing was written. Re-run with --confirm to flash "
+            f"{radio.name} with RadioFoundry {image.commit[:8]}."
+        )
+        return 0
+    print(f"\nDone. {radio.name} reports RadioFoundry {image.commit[:8]}.")
     return 0
 
 
@@ -726,6 +862,140 @@ def _check_build_arguments(
         parser.error(f"{' and '.join(missing)} required (or use --profile)")
 
 
+def _add_firmware_commands(subparsers: Any) -> None:
+    from .backends.radiofoundry_firmware import DEFAULT_FIRMWARE_CACHE
+
+    firmware = subparsers.add_parser(
+        "firmware",
+        help="build and install RadioFoundry firmware at a pinned revision",
+        description=(
+            "Build a RadioFoundry radio's firmware from one commit in the "
+            "pinned toolchain container, check the image against the radio's "
+            "firmware lock, and flash it. `program` then refuses a radio whose "
+            "firmware is not a verified revision."
+        ),
+    )
+    commands = firmware.add_subparsers(dest="firmware_command", required=True)
+
+    def common(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--radio",
+            required=True,
+            help="radio ID; it must declare a radiofoundry_firmware block",
+        )
+        parser.add_argument(
+            "--rfoundry-root",
+            default=None,
+            help=(
+                "RadioFoundry checkout to build from and take the flasher from "
+                "(default: $RFOUNDRY_ROOT, then a sibling RadioFoundry directory)"
+            ),
+        )
+        parser.add_argument("--radio-root", type=Path, default=DEFAULT_RADIO_ROOT)
+        parser.add_argument(
+            "--artifact-root",
+            type=Path,
+            default=Path("."),
+            help="write .artifacts/<radio>/firmware below this directory (default: .)",
+        )
+
+    build = commands.add_parser(
+        "build",
+        help="build the firmware image for a radio; touches no radio",
+    )
+    common(build)
+    build.add_argument(
+        "--commit",
+        default=None,
+        help="RadioFoundry commit to build (default: the newest verified revision)",
+    )
+    build.add_argument(
+        "--update-lock",
+        action="store_true",
+        help=(
+            "record the image in the radio's firmware.lock.json when the lock "
+            "has none for this commit; an image that differs from a locked "
+            "one is always an error"
+        ),
+    )
+    build.add_argument(
+        "--cache-root",
+        type=Path,
+        default=DEFAULT_FIRMWARE_CACHE,
+        help=f"scratch clones and toolchains (default: {DEFAULT_FIRMWARE_CACHE})",
+    )
+    build.add_argument("--docker", default="docker", help="container engine command")
+    build.add_argument(
+        "--build-image",
+        default=None,
+        help=(
+            "container image to build in, instead of the one the commit pins; "
+            "the image then only matches the lock if the compiler is the same"
+        ),
+    )
+    build.add_argument("--jobs", type=int, default=None, help="parallel compile jobs")
+    build.set_defaults(handler=_command_firmware_build)
+
+    install = commands.add_parser(
+        "install",
+        help="flash a built image with RadioFoundry's rfoundry tool",
+        description=(
+            "Show rfoundry's plan for flashing a built image, and with "
+            "--confirm flash it and read the radio's firmware commit back. "
+            "rfoundry asks for the bootloader keys at the radio, so run this "
+            "in a terminal."
+        ),
+    )
+    common(install)
+    install.add_argument(
+        "--image",
+        type=Path,
+        default=None,
+        help=(
+            "image to flash, with its .json manifest beside it (default: the "
+            "build of the newest verified revision under --artifact-root)"
+        ),
+    )
+    install.add_argument("--port", default=None, help="serial port of the radio or cable")
+    install.add_argument(
+        "--stock",
+        type=Path,
+        default=None,
+        help=(
+            "the radio's stock firmware file, when rfoundry needs it for the "
+            "AMBE codec or the bootloader key"
+        ),
+    )
+    install.add_argument(
+        "--codec",
+        choices=("auto", "keep", "merge"),
+        default=None,
+        help="passed to rfoundry: keep the radio's codec or write it from --stock",
+    )
+    install.add_argument(
+        "--confirm",
+        action="store_true",
+        help="actually flash; without it only the plan is shown",
+    )
+    install.add_argument(
+        "--allow-unverified-rfoundry",
+        action="store_true",
+        help=(
+            "flash with rfoundry from a RadioFoundry checkout that is not at "
+            "a hardware-verified revision"
+        ),
+    )
+    install.add_argument(
+        "--allow-unverified-firmware",
+        action="store_true",
+        help=(
+            "flash an image that is not the locked build of a "
+            "hardware-verified revision"
+        ),
+    )
+    install.set_defaults(handler=_command_firmware_install)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="codeplugger",
@@ -809,6 +1079,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "write has been hardware-verified against"
         ),
     )
+    tools.add_argument(
+        "--allow-unverified-firmware",
+        action="store_true",
+        help=(
+            "write to a RadioFoundry radio whose firmware is not a revision a "
+            "write has been hardware-verified against"
+        ),
+    )
     program.set_defaults(handler=_command_program)
 
     importer = subparsers.add_parser(
@@ -853,6 +1131,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     importer.add_argument("--radio-root", type=Path, default=DEFAULT_RADIO_ROOT)
     importer.set_defaults(handler=_command_import)
+
+    _add_firmware_commands(subparsers)
 
     args = parser.parse_args(argv)
     if args.command in {"build", "program"}:

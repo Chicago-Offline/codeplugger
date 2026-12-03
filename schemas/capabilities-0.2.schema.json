@@ -334,6 +334,21 @@
         }
       }
     },
+    "radiofoundry_firmware": {
+      "type": "object",
+      "description": "Which RadioFoundry firmware image this radio runs, for `codeplugger firmware build` and `codeplugger firmware install`. Kept apart from `radiofoundry_cps.board`, which changes what a codeplug write protects: naming the board here changes nothing about how a codeplug is written. The image each commit builds to is recorded beside this file in `firmware.lock.json`.",
+      "required": [
+        "board"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "board": {
+          "type": "string",
+          "description": "RadioFoundry board ID, the directory under `boards/` in a RadioFoundry checkout, built as `make BOARD=<board>` with the board's default build options. Flashing another board's image is how a radio in this family is bricked, so set it only from RadioFoundry's own board registry.",
+          "pattern": "^[a-z0-9_]+$"
+        }
+      }
+    },
     "p64tool": {
       "type": "object",
       "description": "How the `p64tool` backend addresses this radio. The P4 has no from-scratch encoder: a codeplug is produced by editing a baseline decoded from a device, which is why this block records that requirement rather than a model string.",

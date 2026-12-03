@@ -175,6 +175,21 @@ def checkout_revision(root: Path) -> CheckoutRevision:
     return CheckoutRevision(commit=head.strip(), dirty=status is None or bool(status.strip()))
 
 
+def firmware_verified(reported: str) -> bool:
+    """Whether the commit a radio reports is one a write has been verified on.
+
+    The radio sends the short hash its image was stamped with at build time,
+    so the comparison is by prefix. A build from a modified tree reports
+    `<hash>-dirty` and one built outside git reports `unknown`; neither names
+    a commit, so neither can be a verified one.
+    """
+
+    short = reported.strip().lower()
+    if len(short) < 8 or any(char not in "0123456789abcdef" for char in short):
+        return False
+    return any(commit.startswith(short) for commit in VERIFIED_REVISIONS)
+
+
 def _interpreter(root: Path) -> str:
     """Prefer the checkout's virtualenv, which is where its deps are installed."""
 
@@ -283,6 +298,8 @@ class RadioFoundryCps:
     python: Path | str | None = None
     #: Write from a checkout that is not at a hardware-verified revision.
     allow_unverified_revision: bool = False
+    #: Write to a radio whose firmware is not a hardware-verified revision.
+    allow_unverified_firmware: bool = False
 
     # -- plumbing ---------------------------------------------------------
 
@@ -452,6 +469,42 @@ class RadioFoundryCps:
                 f"'{target.model}'; refusing to continue"
             )
         return fields
+
+    def check_firmware(self, fields: Mapping[str, str]) -> str:
+        """Refuse to write to firmware no write has been verified against.
+
+        `check_revision` pins the code on this side of the cable; this pins
+        the code on the other. The codeplug layout, the regions a write may
+        touch and the wire offset are all the firmware's to define, so a
+        codeplug verified against one revision says nothing about another.
+        `fields` is what `info` returned. The commit and build stamp the radio
+        reported go to the operation log either way, so a write's evidence
+        names the firmware it was written to.
+        """
+
+        reported = fields.get("git", "").strip()
+        built = fields.get("build", "").strip()
+        described = (reported or "no commit") + (f", built {built}" if built else "")
+        known = ", ".join(commit[:8] for commit in VERIFIED_REVISIONS)
+        if firmware_verified(reported):
+            self._record("firmware", "success", (), (), f"{described} (verified)")
+            return reported
+        detail = f"{described}; verified: {known}"
+        if not self.allow_unverified_firmware:
+            self._record("firmware", "failure", (), (), detail)
+            raise RadioFoundryError(
+                f"the radio reports firmware {described}, and writes have only "
+                f"been verified against {known}; install a verified revision "
+                "with `codeplugger firmware install` or pass "
+                "--allow-unverified-firmware"
+            )
+        self._record("firmware", "success", (), (), f"{detail} (unverified, allowed)")
+        print(
+            f"warning: writing to unverified radio firmware ({described}; "
+            f"verified: {known})",
+            file=sys.stderr,
+        )
+        return reported
 
     def read(
         self,
@@ -681,7 +734,8 @@ class RadioFoundryCps:
         """Identify, back up, write, then prove the write by reading it back.
 
         The order is the point. Nothing reaches the radio from a checkout at
-        an unverified revision, nothing is written before a backup exists on
+        an unverified revision, nothing is read or written on a radio running
+        unverified firmware, nothing is written before a backup exists on
         disk, and the call does not return success until the radio has been
         read again and matched against what was sent.
         """
@@ -692,7 +746,7 @@ class RadioFoundryCps:
             raise RadioFoundryError(f"backup path '{backup}' already exists")
 
         self.check_revision()
-        self.identify(target)
+        self.check_firmware(self.identify(target))
         self.read(target, backup)
 
         work = work_dir or backup.parent / "rfoundry-work"
