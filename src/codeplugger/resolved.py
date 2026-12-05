@@ -289,6 +289,131 @@ def _tones(mode: Any | None, *, station_perspective: bool = False) -> ResolvedTo
     )
 
 
+# --- Operator transmit eligibility -------------------------------------------
+#
+# SSRF describes what a *station* is authorized to do. It says nothing about
+# whether the person holding this radio may key up on that station's pairs.
+# Those are different questions, and conflating them is how a monitoring
+# channel ends up transmit-enabled. ssrf-lite is shared data and may be
+# consumed by an authorized agency, so the answer does not belong in the
+# frequency records -- it belongs here, against the operator's own licenses.
+#
+# The gate is opt-in: an instance that declares no operator authorizations
+# keeps the legacy station-derived behaviour (with a report hint). Once an
+# instance declares them, absence of a matching grant denies transmit.
+
+# Operator-privilege services: the licence travels with the person, so holding
+# the class authorizes every channel in it (Part 97 amateur, Part 95 GMRS/FRS/
+# MURS/CB, PMR446). A class-wide grant is sufficient.
+_PRIVILEGE_SERVICES = frozenset(
+    {"amateur", "gmrs", "frs", "murs", "cb", "pmr446"}
+)
+
+# Licensee-specific services: the FCC (or equivalent) authorizes a named entity
+# on named frequencies. Holding "a Part 90 licence" does not authorize you on
+# another agency's pairs, so a class-wide grant is never enough here -- the
+# operator must declare the licensee identifier they operate under, and it must
+# match the identifier on the SSRF authorization record.
+_LICENSEE_SERVICES = frozenset(
+    {
+        "public_safety_part90",
+        "business_itinerant_part90",
+        "railroad_aar",
+        "federal_interop_ntia",
+        "marine",
+        "aviation",
+    }
+)
+
+
+@dataclass(frozen=True)
+class OperatorAuthorization:
+    """One licence the operator of this radio holds."""
+
+    service: str
+    identifier: str | None = None
+    authority: str | None = None
+
+    @staticmethod
+    def _norm(value: str | None) -> str | None:
+        return value.strip().upper() if isinstance(value, str) and value.strip() else None
+
+    def matches(self, service: str | None, authorization: Any | None) -> bool:
+        if not service or service != self.service:
+            return False
+        held = self._norm(self.identifier)
+        if self.authority is not None and authorization is not None:
+            if self._norm(self.authority) != self._norm(
+                getattr(authorization, "authority", None)
+            ):
+                return False
+        if service in _LICENSEE_SERVICES:
+            # Licensee-specific: require an identifier on both sides and match.
+            if held is None:
+                return False
+            record = self._norm(getattr(authorization, "identifier", None))
+            return record is not None and record == held
+        if held is None:
+            return True
+        # An identifier-scoped grant in a privilege service still matches the
+        # whole class; the callsign identifies the operator, not the channel.
+        return True
+
+
+class OperatorGate:
+    """Deny transmit on services the operator holds no authorization for."""
+
+    def __init__(self, grants: Sequence[OperatorAuthorization]) -> None:
+        self._grants = tuple(grants)
+        self.denied: list[tuple[str, str | None]] = []
+
+    def __bool__(self) -> bool:
+        return bool(self._grants)
+
+    @property
+    def services(self) -> tuple[str, ...]:
+        return tuple(sorted({grant.service for grant in self._grants}))
+
+    def permits(
+        self,
+        service: str | None,
+        authorization: Any | None,
+        assignment_id: str,
+    ) -> bool:
+        if any(grant.matches(service, authorization) for grant in self._grants):
+            return True
+        self.denied.append((assignment_id, service))
+        return False
+
+
+def _operator_gate(
+    instance_metadata: Mapping[str, Any] | None,
+    report: ValidationReport,
+) -> OperatorGate | None:
+    """Build the transmit gate from an instance's declared authorizations."""
+
+    operator = (instance_metadata or {}).get("operator") or {}
+    entries = operator.get("authorizations") or []
+    if not entries:
+        return None
+    grants = [
+        OperatorAuthorization(
+            service=entry["service"],
+            identifier=entry.get("identifier"),
+            authority=entry.get("authority"),
+        )
+        for entry in entries
+    ]
+    for grant in grants:
+        if grant.service in _LICENSEE_SERVICES and not grant.identifier:
+            report.warning(
+                ("operator", "authorizations", grant.service),
+                f"{grant.service} is licensee-specific; a grant without an "
+                "identifier authorizes nothing. Declare the callsign/FRN.",
+            )
+    return OperatorGate(grants)
+
+
 def _resolve_assignment(
     document: Any,
     assignment: Any,
@@ -304,6 +429,7 @@ def _resolve_assignment(
     contact_default_timeslot: int | None = None,
     max_channel_name_chars: int | None = None,
     tx_permitted_override: bool | None = None,
+    operator_gate: OperatorGate | None = None,
 ) -> list[ResolvedChannel]:
     # tx_permitted_override is revoke-only. The profile schema pins it to false,
     # so it can clear a transmit permission the SSRF record grants but can never
@@ -341,6 +467,15 @@ def _resolve_assignment(
         )
         if tx_permitted_override is False:
             tx_permitted = False
+        service_value = (
+            assignment.service
+            or (authorization.service if authorization else None)
+            or (station.service if station else None)
+        )
+        if tx_permitted and operator_gate is not None:
+            tx_permitted = operator_gate.permits(
+                service_value, authorization, assignment.id
+            )
         return [
             ResolvedChannel(
                 reference=assignment.id,
@@ -354,11 +489,7 @@ def _resolve_assignment(
                 rx_frequency_mhz=rx_frequency,
                 tx_frequency_mhz=tx_frequency if tx_permitted else None,
                 mode=rf_chain.mode.type,
-                service=(
-                    assignment.service
-                    or (authorization.service if authorization else None)
-                    or (station.service if station else None)
-                ),
+                service=service_value,
                 tones=_tones(rf_chain.mode, station_perspective=True),
                 tx_permitted=tx_permitted,
                 notes=assignment.notes,
@@ -457,6 +588,15 @@ def _resolve_assignment(
         )
         if tx_permitted_override is False:
             tx_permitted = False
+        service_value = (
+            assignment.service
+            or (authorization.service if authorization else None)
+            or plan.service
+        )
+        if tx_permitted and operator_gate is not None:
+            tx_permitted = operator_gate.permits(
+                service_value, authorization, assignment.id
+            )
         emission_bandwidth = getattr(emission, "bandwidth_khz", None)
         if emission_bandwidth is None and emission is not None:
             emission_bandwidth = bandwidth_khz_from_emission(emission.emission)
@@ -480,11 +620,7 @@ def _resolve_assignment(
                     else None
                 ),
                 mode=mode_type,
-                service=(
-                    assignment.service
-                    or (authorization.service if authorization else None)
-                    or plan.service
-                ),
+                service=service_value,
                 tones=_tones(mode, station_perspective=True),
                 tx_permitted=tx_permitted,
                 notes=assignment.notes or channel.notes,
@@ -585,6 +721,13 @@ def build_codeplug(
         entry["key"]: entry
         for entry in (instance_metadata or {}).get("dmr_ids", []) or []
     }
+    operator_gate = _operator_gate(instance_metadata, report)
+    if operator_gate is None:
+        report.hint(
+            ("operator",),
+            "No operator authorizations declared for this instance; transmit "
+            "permission falls back to the SSRF station records alone.",
+        )
     default_dmr_id_key = (instance_metadata or {}).get("default_dmr_id")
     legacy_dmr_id = (instance_metadata or {}).get("dmr_id")
     next_channel_number = 1
@@ -663,6 +806,7 @@ def build_codeplug(
                 contact_default_timeslot,
                 limits.get("max_channel_name_chars"),
                 tx_permitted_override,
+                operator_gate,
             )
             next_channel_number += len(resolved_channels)
             for resolved_channel in resolved_channels:

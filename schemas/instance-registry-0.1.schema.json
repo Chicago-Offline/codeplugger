@@ -61,6 +61,46 @@
           "firmware": { "type": ["string", "null"] },
           "sk_buttons": {
             "type": ["string", "null"]
+          },
+          "operator": {
+            "type": "object",
+            "description": "Who operates this radio and what they are licensed to transmit on. SSRF describes station authority; this describes operator authority. Declaring 'authorizations' activates the transmit-eligibility gate for this instance: channels whose service has no matching grant resolve receive-only. Omit the block to keep legacy behaviour, where transmit permission derives from the SSRF station records alone.",
+            "additionalProperties": false,
+            "properties": {
+              "authorizations": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Licences the operator holds. Operator-privilege services (amateur, gmrs, frs, murs, cb, pmr446) are granted by class. Licensee-specific services (public_safety_part90, business_itinerant_part90, railroad_aar, federal_interop_ntia, marine, aviation) authorize a named entity on named frequencies: a grant without 'identifier' authorizes nothing, and the value must match the identifier on the SSRF authorization record.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["service"],
+                  "properties": {
+                    "service": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "SSRF service identifier, e.g. 'amateur', 'gmrs', 'public_safety_part90'."
+                    },
+                    "identifier": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Callsign, FRN, or licence number. Matched case-insensitively against the SSRF authorization 'identifier'. Required to authorize anything in a licensee-specific service."
+                    },
+                    "authority": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Issuing authority, e.g. 'FCC'. When present, must match the SSRF authorization 'authority'."
+                    },
+                    "class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Licence class, informational (e.g. 'general', 'extra')."
+                    },
+                    "notes": { "type": "string" }
+                  }
+                }
+              }
+            }
           }
         },
         "additionalProperties": true
