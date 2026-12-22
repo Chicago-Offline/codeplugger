@@ -74,6 +74,17 @@
       }
     },
     {
+      "id": "baofeng_uv5r_mini_openuv5r",
+      "vendor": "UV-17Pro family, Open-UV5R-Mini",
+      "chirp_csv": true,
+      "qdmr_yaml": false,
+      "p64_toml": false,
+      "oem_cps": false,
+      "headless": {
+        "supported": true
+      }
+    },
+    {
       "id": "baofeng_bf_c50",
       "vendor": "70 cm, no display",
       "chirp_csv": true,
