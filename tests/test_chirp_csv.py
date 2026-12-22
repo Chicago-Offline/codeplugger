@@ -459,3 +459,91 @@ def test_chirp_csv_zero_pads_dtcs_codes() -> None:
     assert row["Tone"] == "DTCS"
     assert row["DtcsCode"] == "023"
     assert row["RxDtcsCode"] == "023"
+
+
+def test_chirp_csv_cps_dialect_keeps_receive_only_channels_inhibited() -> None:
+    """``cps`` writes the one Duplex value CHIRP cannot read, on purpose.
+
+    The Open-UV5R-Mini CPS turns ``Duplex=off`` into its ``tx = 0`` inhibit, so
+    a NOAA row imported there stays receive-only instead of quietly becoming a
+    transmit-capable simplex channel on 162 MHz.
+    """
+
+    text = chirp_csv_from_resolved(_codeplug([_receive_only_channel()]), "cps")
+    row = list(csv.DictReader(io.StringIO(text)))[0]
+
+    assert row["Duplex"] == "off"
+    assert row["Offset"] == "0.000000"
+    assert row["Frequency"] == "162.550000"
+
+
+def test_chirp_csv_cps_duplex_matches_what_the_cps_compares_against() -> None:
+    """cps.js lowercases Duplex then compares to the literal ``'off'``.
+
+    Any other spelling falls through to ``tx = f`` and the inhibit is lost
+    silently, so pin the exact byte sequence.
+    """
+
+    text = chirp_csv_from_resolved(_codeplug([_receive_only_channel()]), "cps")
+    row = list(csv.DictReader(io.StringIO(text)))[0]
+
+    assert row["Duplex"] == row["Duplex"].lower() == "off"
+
+
+def test_chirp_csv_dialect_defaults_to_chirp() -> None:
+    """The default must stay CHIRP-importable; ``cps`` is strictly opt-in."""
+
+    default = chirp_csv_from_resolved(_codeplug([_receive_only_channel()]))
+    explicit = chirp_csv_from_resolved(_codeplug([_receive_only_channel()]), "chirp")
+
+    assert default == explicit
+    assert list(csv.DictReader(io.StringIO(default)))[0]["Duplex"] == ""
+
+
+def test_chirp_csv_cps_dialect_changes_nothing_for_transmit_channels() -> None:
+    """Only receive-only rows differ between the dialects.
+
+    A dialect that drifted anywhere else would make the two artifacts describe
+    two different radios.
+    """
+
+    channels = [
+        ResolvedChannel(
+            reference="rpt",
+            assignment_id="rpt",
+            display_name="RPT+",
+            rx_frequency_mhz=462.550,
+            tx_frequency_mhz=467.550,
+            mode="FM",
+            service="gmrs",
+            tones=ResolvedTones(ctcss_tx_hz=100.0),
+            tx_permitted=True,
+            notes=None,
+        ),
+        ResolvedChannel(
+            reference="simplex",
+            assignment_id="simplex",
+            display_name="SIMPLEX",
+            rx_frequency_mhz=146.520,
+            tx_frequency_mhz=146.520,
+            mode="FM",
+            service="amateur",
+            tones=ResolvedTones(),
+            tx_permitted=True,
+            notes=None,
+        ),
+    ]
+
+    assert chirp_csv_from_resolved(_codeplug(channels), "cps") == (
+        chirp_csv_from_resolved(_codeplug(channels), "chirp")
+    )
+
+
+def test_chirp_csv_rejects_an_unknown_dialect() -> None:
+    """A typo must fail loudly, not fall back to the CHIRP default.
+
+    Falling back would hand the caller a file whose receive-only rows transmit.
+    """
+
+    with pytest.raises(ValueError, match="unknown chirp-csv dialect"):
+        chirp_csv_from_resolved(_codeplug([_receive_only_channel()]), "csp")

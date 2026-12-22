@@ -22,6 +22,27 @@ existing practice in our own reference codeplugs: in
 and no transmit inhibit, with the intent carried in the channel name. Callers
 that need transmit actually blocked must enforce it outside the CSV.
 
+DIALECTS. The paragraph above describes ``dialect="chirp"``, the default and the
+only form CHIRP itself will read. ``dialect="cps"`` targets one specific other
+consumer: the Open-UV5R-Mini firmware's own WebSerial CPS, whose ``CSV_HEAD`` is
+byte-identical to ``chirp_common.Memory.CSV_FORMAT`` but whose reader understands
+one value CHIRP's does not. In ``web/lib/cps.js``::
+
+    const duplex = get(row, 'duplex').toLowerCase();
+    if (duplex === 'off') tx = 0;
+    else if (duplex === '+') tx = f + offset;
+    else if (duplex === '-') tx = f - offset;
+
+``tx = 0`` is that firmware's receive-only flag, the same state its own NOAA
+preset (``{id: 'noaa', rxOnly: true}``) produces. So under ``dialect="cps"`` a
+receive-only channel is emitted with ``Duplex=off`` and the transmit inhibit
+survives the import instead of being silently dropped.
+
+``dialect="cps"`` output is deliberately NOT CHIRP-importable:
+``chirp_common.really_from_csv`` raises ``InvalidDataError`` on ``off`` and fails
+the whole file. It is a second artifact for a second tool, never a replacement.
+Nothing else differs between the two dialects.
+
 ``Skip`` comes from a per-assignment ``extensions.chirp.skip`` and defaults to
 empty. It is an extension rather than a core profile field because scan
 membership is modelled positively elsewhere (``scan_lists``), while CHIRP and
@@ -153,21 +174,40 @@ def _tone_fields(channel: ResolvedChannel) -> dict[str, str]:
     return fields
 
 
-def _duplex_and_offset(channel: ResolvedChannel) -> tuple[str, str]:
-    """Return CHIRP ``(Duplex, Offset)`` for one channel.
+_DIALECTS = ("chirp", "cps")
+
+
+def is_receive_only(channel: ResolvedChannel) -> bool:
+    """Return whether this channel carries no transmit authority.
+
+    Either half is enough: a profile ``tx_permitted: false`` revoke, or an SSRF
+    record that never published a transmit frequency in the first place.
+    """
+
+    return not channel.tx_permitted or channel.tx_frequency_mhz is None
+
+
+def _duplex_and_offset(
+    channel: ResolvedChannel, dialect: str = "chirp"
+) -> tuple[str, str]:
+    """Return ``(Duplex, Offset)`` for one channel in ``dialect``.
 
     CHIRP's CSV reader (``chirp_common.really_from_csv``) accepts only ``+``,
     ``-`` or an empty ``Duplex``; ``split`` and ``off`` raise
-    ``InvalidDataError`` and make the whole row unimportable. Every value
-    returned here is therefore one of those three.
-
-    Receive-only channels are emitted as plain simplex, matching how they are
+    ``InvalidDataError`` and make the whole row unimportable. Under the default
+    ``chirp`` dialect every value returned here is therefore one of those three,
+    and receive-only channels are emitted as plain simplex, matching how they are
     actually stored in our reference codeplugs (see module docstring). The
-    receive-only intent is carried by the channel name/comment, not by the
+    receive-only intent is then carried by the channel name/comment, not by the
     frequency fields.
+
+    Under ``cps`` a receive-only channel returns ``off`` instead, which the
+    Open-UV5R-Mini CPS reads as its ``tx = 0`` inhibit. See module docstring.
     """
 
-    if not channel.tx_permitted or channel.tx_frequency_mhz is None:
+    if is_receive_only(channel):
+        if dialect == "cps":
+            return "off", _format_frequency(0.0)
         return "", _format_frequency(0.0)
 
     diff = channel.tx_frequency_mhz - channel.rx_frequency_mhz
@@ -193,8 +233,21 @@ def is_narrow_fm(channel: ResolvedChannel) -> bool:
     )
 
 
-def chirp_csv_from_resolved(codeplug: ResolvedCodeplug) -> str:
-    """Return CHIRP CSV text for resolved analog channels."""
+def chirp_csv_from_resolved(
+    codeplug: ResolvedCodeplug, dialect: str = "chirp"
+) -> str:
+    """Return CHIRP CSV text for resolved analog channels.
+
+    ``dialect`` is ``"chirp"`` (default, CHIRP-importable) or ``"cps"`` (the
+    Open-UV5R-Mini WebSerial CPS, which honours ``Duplex=off``). See the module
+    docstring; the two differ only in how receive-only channels are written.
+    """
+
+    if dialect not in _DIALECTS:
+        raise ValueError(
+            f"unknown chirp-csv dialect '{dialect}'; "
+            f"expected one of {', '.join(sorted(_DIALECTS))}"
+        )
 
     output = StringIO()
     writer = DictWriter(output, fieldnames=CHIRP_HEADERS, lineterminator="\n")
@@ -215,7 +268,7 @@ def chirp_csv_from_resolved(codeplug: ResolvedCodeplug) -> str:
                 "airband from an amateur station)"
             )
 
-        duplex, offset = _duplex_and_offset(channel)
+        duplex, offset = _duplex_and_offset(channel, dialect)
         # The NFM/FM split is a bandwidth distinction within FM; AM has no
         # narrow variant in chirp_common.MODES.
         if mode == "AM":
@@ -239,7 +292,11 @@ def chirp_csv_from_resolved(codeplug: ResolvedCodeplug) -> str:
     return output.getvalue()
 
 
-def write_chirp_csv(path: Path, codeplug: ResolvedCodeplug) -> None:
-    """Write CHIRP CSV to ``path``."""
+def write_chirp_csv(
+    path: Path, codeplug: ResolvedCodeplug, dialect: str = "chirp"
+) -> None:
+    """Write CHIRP CSV to ``path`` in ``dialect``."""
 
-    path.write_text(chirp_csv_from_resolved(codeplug), encoding="utf-8")
+    path.write_text(
+        chirp_csv_from_resolved(codeplug, dialect), encoding="utf-8"
+    )

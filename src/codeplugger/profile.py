@@ -1224,6 +1224,7 @@ def main() -> int:
             "json",
             "yaml",
             "chirp-csv",
+            "chirp-csv-cps",
             "qdmr-yaml",
             "benlink-plan",
             "html",
@@ -1305,10 +1306,13 @@ def main() -> int:
     if args.output_format == "yaml":
         print(codeplug.to_yaml(), end="")
         return 0
-    if args.output_format == "chirp-csv":
+    if args.output_format in ("chirp-csv", "chirp-csv-cps"):
         from .exporters.chirp_csv import chirp_csv_from_resolved
 
-        print(chirp_csv_from_resolved(codeplug), end="")
+        # chirp-csv-cps keeps receive-only channels receive-only by writing
+        # Duplex=off, which the Open-UV5R-Mini CPS honours and CHIRP rejects.
+        dialect = "cps" if args.output_format == "chirp-csv-cps" else "chirp"
+        print(chirp_csv_from_resolved(codeplug, dialect), end="")
         return 0
     if args.output_format == "benlink-plan":
         from .exporters.benlink_plan import benlink_plan_json_from_resolved
